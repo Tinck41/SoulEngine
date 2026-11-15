@@ -8,7 +8,7 @@
 namespace se {
 	struct Material {
 		SDL_GPUGraphicsPipeline* pipeline;
-		SDL_GPUSampler* sampler;
+		std::vector<SDL_GPUSampler*> samplers;
 
 		std::vector<flecs::entity_t> vertex_uniforms;
 		std::vector<flecs::entity_t> fragment_uniforms;

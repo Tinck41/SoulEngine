@@ -247,11 +247,30 @@ RenderModule::RenderModule(flecs::world& world) {
 	world.import<CameraModule>();
 
 	world.component<DefaultUniform>();
+	world.component<LightData>();
 	world.component<PhaseContext>();
-	world.component<Light>()
-		.member(&Light::ambient, "ambient")
-		.member(&Light::diffuse, "diffuse")
-		.member(&Light::specular, "specular");
+	world.component<DirLight>()
+		.member(&DirLight::direction, "direction")
+		.member(&DirLight::ambient, "ambient")
+		.member(&DirLight::diffuse, "diffuse")
+		.member(&DirLight::specular, "specular");
+	world.component<PointLight>()
+		.member(&PointLight::ambient, "ambient")
+		.member(&PointLight::diffuse, "diffuse")
+		.member(&PointLight::specular, "specular")
+		.member(&PointLight::linear, "linear")
+		.member(&PointLight::constant, "constant")
+		.member(&PointLight::quadratic, "quadratic");
+	world.component<SpotLight>()
+		.member(&SpotLight::direction, "direction")
+		.member(&SpotLight::ambient, "ambient")
+		.member(&SpotLight::diffuse, "diffuse")
+		.member(&SpotLight::specular, "specular")
+		.member(&SpotLight::cut_off_angle, "cut_off_angle")
+		.member(&SpotLight::outer_cut_off_angle, "outer_cut_off_angle")
+		.member(&SpotLight::linear, "linear")
+		.member(&SpotLight::constant, "constant")
+		.member(&SpotLight::quadratic, "quadratic");
 	world.component<PhongMaterial>()
 		.member(&PhongMaterial::shininess, "shininess")
 		.add(flecs::OnInstantiate, flecs::Inherit);
@@ -330,7 +349,8 @@ RenderPhaseRenderer se::create_default_renderer() {
 			auto* white_texture = &world.get<WhiteTexture>().texture->get_gpu_texture();
 			auto& phase_items = renderer.get_mut<RenderPhase>().items;
 			const auto default_uniform_id = world.id<DefaultUniform>();
-			const auto light_uniform_id = world.id<PhongLight>();
+			const auto dir_light_uniform_id = world.id<PhongDirLight>();
+			const auto light_data_uniform_id = world.id<LightData>();
 
 			auto& stats = world.get_mut<RenderStats>();
 
@@ -342,14 +362,23 @@ RenderPhaseRenderer se::create_default_renderer() {
 			const PhaseContext* context = nullptr;
 			const Material* material = nullptr;
 
-			auto light_uniform = PhongLight{};
+			auto dir_light_uniform = PhongDirLight{};
+			auto light_data_uniform = LightData{};
 
 			// TEMP: Assume we have only one, global light source
-			world.each([&light_uniform](Light& light, GlobalTransform& transform) {
-				light_uniform.position = glm::vec4(transform.translation, 0.f);
-				light_uniform.ambient = light.ambient;
-				light_uniform.diffuse = light.diffuse;
-				light_uniform.specular = light.specular;
+			world.each([&dir_light_uniform](DirLight& light) {
+				dir_light_uniform.direction = glm::vec4(light.direction, 0.f);
+				dir_light_uniform.ambient = light.ambient;
+				dir_light_uniform.diffuse = light.diffuse;
+				dir_light_uniform.specular = light.specular;
+			});
+
+			world.each([&light_data_uniform](PointLight& light) {
+				++light_data_uniform.point_light_count;
+			});
+
+			world.each([&light_data_uniform](SpotLight& light) {
+				++light_data_uniform.spot_light_count;
 			});
 
 			for (size_t i = 0; i < phase_items.size();) {
@@ -359,7 +388,7 @@ RenderPhaseRenderer se::create_default_renderer() {
 
 				if (item.num_indices == 0) {
 					auto entity = world.entity(item.entity);
-					spdlog::warn("[default_renderer]: item [{}:{}] has 0 indices", entity.id(), entity.name());
+					spdlog::warn("[default_renderer]: item [{}:{}] has 0 indices", entity.id(), entity.name().c_str());
 					i += item.batch_size > 0 ? item.batch_size : 1;
 					continue;
 				}
@@ -404,12 +433,12 @@ RenderPhaseRenderer se::create_default_renderer() {
 						indexed = true;
 					}
 
-					if (context->vert_storage_buffer) {
-						SDL_BindGPUVertexStorageBuffers(render_pass, 0, &context->vert_storage_buffer, 1);
+					if (!context->vert_storage_buffers.empty()) {
+						SDL_BindGPUVertexStorageBuffers(render_pass, 0, context->vert_storage_buffers.data(), context->vert_storage_buffers.size());
 					}
 
-					if (context->frag_storage_buffer) {
-						SDL_BindGPUFragmentStorageBuffers(render_pass, 0, &context->frag_storage_buffer, 1);
+					if (!context->frag_storage_buffers.empty()) {
+						SDL_BindGPUFragmentStorageBuffers(render_pass, 0, context->frag_storage_buffers.data(), context->frag_storage_buffers.size());
 					}
 				}
 
@@ -420,10 +449,10 @@ RenderPhaseRenderer se::create_default_renderer() {
 
 					std::vector<SDL_GPUTextureSamplerBinding> texture_sampler_bindings;
 
-					for (const auto& texture : item.textures) {
+					for (size_t j = 0; j < item.textures.size(); ++j) {
 						texture_sampler_bindings.push_back(SDL_GPUTextureSamplerBinding{
-							.texture = texture ? texture : white_texture,
-							.sampler = material->sampler,
+							.texture = item.textures[j] ? item.textures[j] : white_texture,
+							.sampler = material->samplers[j],
 						});
 					}
 
@@ -448,8 +477,11 @@ RenderPhaseRenderer se::create_default_renderer() {
 						if (uniform_id == default_uniform_id) {
 							SDL_PushGPUFragmentUniformData(cmd_buffer, j, &default_uniform, sizeof(default_uniform));
 						}
-						else if (uniform_id == light_uniform_id) {
-							SDL_PushGPUFragmentUniformData(cmd_buffer, j, &light_uniform, sizeof(light_uniform));
+						else if (uniform_id == dir_light_uniform_id) {
+							SDL_PushGPUFragmentUniformData(cmd_buffer, j, &dir_light_uniform, sizeof(dir_light_uniform));
+						}
+						else if (uniform_id == light_data_uniform_id) {
+							SDL_PushGPUFragmentUniformData(cmd_buffer, j, &light_data_uniform, sizeof(light_data_uniform));
 						}
 						else {
 							const auto& entity = world.entity(item.entity);

@@ -115,7 +115,7 @@ Material se::create_node_material_new(flecs::world& world) {
 
 	return {
 		.pipeline = pipeline,
-		.sampler = sampler,
+		.samplers = { sampler },
 		.vertex_uniforms = { world.id<DefaultUniform>() },
 	};
 }
@@ -227,7 +227,7 @@ Material se::create_node_material(flecs::world& world) {
 
 	return {
 		.pipeline = pipeline,
-		.sampler = sampler,
+		.samplers = { sampler },
 		.vertex_uniforms = { world.id<DefaultUniform>() },
 	};
 }
@@ -252,7 +252,7 @@ PhaseContext se::create_node_context_new(flecs::world& world) {
 	auto vertex_buffer = SDL_CreateGPUBuffer(device.gpu, &vertex_buffer_create_info);
 
 	return {
-		.storage_buffer = vertex_buffer,
+		.vert_storage_buffers = { vertex_buffer },
 		.transfer_buffer = transfer_buffer,
 		.index_element_size = SDL_GPU_INDEXELEMENTSIZE_16BIT,
 	};
@@ -563,7 +563,7 @@ RenderPhaseUploader se::create_node_uploader_new() {
 			};
 
 			const auto buffer_region = SDL_GPUBufferRegion{
-				.buffer = context.vert_storage_buffer,
+				.buffer = context.vert_storage_buffers[0],
 				.offset = 0,
 				.size = static_cast<Uint32>(current_instance * sizeof(UiVertexNew))
 			};

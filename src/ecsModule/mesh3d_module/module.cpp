@@ -17,6 +17,7 @@ using namespace se;
 #define MESH3D_MAX_VERTEX_COUNT 100'000
 #define MESH3D_MAX_INDEX_COUNT 100'000
 #define MESH3D_MAX_INSTANCE_COUNT 100'000
+#define MESH3D_MAX_POINT_LIGHT_COUNT 10 // TEMP
 
 uint64_t group_by_relation(flecs::world_t *world, flecs::table_t *table, flecs::entity_t id, void *) {
 	flecs::entity_t target = 0;
@@ -376,7 +377,7 @@ se::Material se::create_mesh3d_material(flecs::world& world) {
 //	auto vert_shader = load_shader(*device.gpu, "assets/shaders/out/mesh.vert.msl", 2);
 //	auto frag_shader = load_shader(*device.gpu, "assets/shaders/out/mesh.frag.msl", 0, 1);
 	auto vert_shader = load_shader(*device.gpu, "assets/shaders/out/mesh3d_pull.vert.msl", 1, 0, 1);
-	auto frag_shader = load_shader(*device.gpu, "assets/shaders/out/mesh3d_pull.frag.msl", 2, 1, 1);
+	auto frag_shader = load_shader(*device.gpu, "assets/shaders/out/mesh3d_pull.frag.msl", 3, 2, 3);
 
 	SDL_GPUColorTargetDescription color_target_description{
 		.format = SDL_GetGPUSwapchainTextureFormat(device.gpu, window),
@@ -450,6 +451,7 @@ se::Material se::create_mesh3d_material(flecs::world& world) {
 	SDL_GPUSamplerCreateInfo sampler_create_info{};
 
 	auto sampler = SDL_CreateGPUSampler(device.gpu, &sampler_create_info);
+	auto sampler2 = SDL_CreateGPUSampler(device.gpu, &sampler_create_info);
 	auto pipeline = SDL_CreateGPUGraphicsPipeline(device.gpu, &pipeline_create_info);
 
 	SDL_ReleaseGPUShader(device.gpu, vert_shader);
@@ -458,8 +460,9 @@ se::Material se::create_mesh3d_material(flecs::world& world) {
 	return {
 		.pipeline = pipeline,
 		.sampler = sampler,
+		.samplers = {sampler, sampler2 },
 		.vertex_uniforms = { world.id<DefaultUniform>() },
-		.fragment_uniforms = { world.id<DefaultUniform>(), world.id<PhongLight>() },
+		.fragment_uniforms = { world.id<DefaultUniform>(), world.id<PhongDirLight>(), world.id<LightData>() },
 	};
 }
 
@@ -476,34 +479,50 @@ se::PhaseContext se::create_mesh3d_context(flecs::world& world) {
 		.size = sizeof(int) * MESH3D_MAX_INDEX_COUNT,
 	};
 
-	SDL_GPUBufferCreateInfo vert_storage_buffer_create_info{
+	SDL_GPUBufferCreateInfo instances_storage_buffer_create_info{
 		.usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
 		.size = static_cast<Uint32>(sizeof(Mesh3dInstance) * MESH3D_MAX_INSTANCE_COUNT),
 	};
 
-	SDL_GPUBufferCreateInfo frag_storage_buffer_create_info{
+	SDL_GPUBufferCreateInfo materials_storage_buffer_create_info{
 		.usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
 		.size = static_cast<Uint32>(sizeof(PhongMaterial) * MESH3D_MAX_INSTANCE_COUNT),
 	};
 
+	SDL_GPUBufferCreateInfo point_lights_storage_buffer_create_info{
+		.usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
+		.size = static_cast<Uint32>(sizeof(PhongPointLight) * MESH3D_MAX_POINT_LIGHT_COUNT),
+	};
+
+	SDL_GPUBufferCreateInfo spot_lights_storage_buffer_create_info{
+		.usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
+		.size = static_cast<Uint32>(sizeof(PhongSpotLight) * MESH3D_MAX_POINT_LIGHT_COUNT),
+	};
+
 	SDL_GPUTransferBufferCreateInfo transfer_buffer_create_info{
 		.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
-		.size = static_cast<Uint32>((sizeof(Vertex3d) * MESH3D_MAX_VERTEX_COUNT) + (sizeof(int) * MESH3D_MAX_INDEX_COUNT) + (sizeof(Mesh3dInstance) * MESH3D_MAX_INSTANCE_COUNT) + (sizeof(PhongMaterial) * MESH3D_MAX_INSTANCE_COUNT))
+		.size = static_cast<Uint32>((sizeof(Vertex3d) * MESH3D_MAX_VERTEX_COUNT) + (sizeof(int) * MESH3D_MAX_INDEX_COUNT) +
+			(sizeof(Mesh3dInstance) * MESH3D_MAX_INSTANCE_COUNT) + (sizeof(PhongMaterial) * MESH3D_MAX_INSTANCE_COUNT) +
+			(sizeof(PhongPointLight) * MESH3D_MAX_POINT_LIGHT_COUNT) + sizeof(PhongSpotLight) * MESH3D_MAX_POINT_LIGHT_COUNT)
 	};
 
 	auto vertex_buffer = SDL_CreateGPUBuffer(device.gpu, &vertex_buffer_create_info);
 	auto index_buffer = SDL_CreateGPUBuffer(device.gpu, &index_buffer_create_info);
-	auto vert_storage_buffer = SDL_CreateGPUBuffer(device.gpu, &vert_storage_buffer_create_info);
-	auto frag_storage_buffer = SDL_CreateGPUBuffer(device.gpu, &frag_storage_buffer_create_info);
+	auto instances_storage_buffer = SDL_CreateGPUBuffer(device.gpu, &instances_storage_buffer_create_info);
+	auto materials_storage_buffer = SDL_CreateGPUBuffer(device.gpu, &materials_storage_buffer_create_info);
+	auto point_lights_storage_buffer = SDL_CreateGPUBuffer(device.gpu, &point_lights_storage_buffer_create_info);
+	auto spot_lights_storage_buffer = SDL_CreateGPUBuffer(device.gpu, &spot_lights_storage_buffer_create_info);
 	auto transfer_buffer = SDL_CreateGPUTransferBuffer(device.gpu, &transfer_buffer_create_info);
 
 	return {
 		.index_buffer = index_buffer,
 		.vertex_buffer = vertex_buffer,
-		.vert_storage_buffer = vert_storage_buffer,
-		.frag_storage_buffer = frag_storage_buffer,
+		.vert_storage_buffers = { instances_storage_buffer },
+		.frag_storage_buffers = { materials_storage_buffer, point_lights_storage_buffer, spot_lights_storage_buffer },
 		.transfer_buffer = transfer_buffer,
 		.index_element_size = SDL_GPU_INDEXELEMENTSIZE_32BIT,
+		.point_lights_query = world.query_builder<PointLight, GlobalTransform>().build(),
+		.spot_lights_query = world.query_builder<SpotLight, GlobalTransform>().build(),
 	};
 
 }
@@ -604,6 +623,8 @@ se::RenderPhaseUploader se::create_mesh3d_uploader() {
 			auto indices = reinterpret_cast<int*>(vertices + MESH3D_MAX_VERTEX_COUNT);
 			auto instances = reinterpret_cast<Mesh3dInstance*>(indices + MESH3D_MAX_INDEX_COUNT);
 			auto materials = reinterpret_cast<PhongMaterial*>(instances + extracted_meshes.size());
+			auto point_light = reinterpret_cast<PhongPointLight*>(materials + extracted_meshes.size());
+			auto spot_light = reinterpret_cast<PhongSpotLight*>(point_light + MESH3D_MAX_POINT_LIGHT_COUNT);
 
 			uint32_t vertex_count = 0;
 			uint32_t index_count  = 0;
@@ -612,7 +633,63 @@ se::RenderPhaseUploader se::create_mesh3d_uploader() {
 			uint32_t upload_vertex_count = 0;
 			uint32_t upload_index_count  = 0;
 
+			uint32_t point_light_count = 0;
+			uint32_t spot_light_count = 0;
+
 			size_t current_batch_index = 0;
+
+			context.point_lights_query
+				.run([&point_light, &point_light_count](flecs::iter& it) {
+					while (it.next()) {
+						const auto light_field = it.field<PointLight>(0);
+						const auto transform_field = it.field<GlobalTransform>(1);
+
+						for (auto i : it) {
+							const auto& light = light_field[i];
+							const auto& transform = transform_field[i];
+
+							point_light[point_light_count] = PhongPointLight{
+								.position = glm::vec4(transform.translation, 0.f),
+								.ambient = light.ambient,
+								.diffuse = light.diffuse,
+								.specular = light.specular,
+								.linear = light.linear,
+								.constant = light.constant,
+								.quadratic = light.quadratic,
+							};
+
+							++point_light_count;
+						}
+					}
+				});
+
+			context.spot_lights_query
+				.run([&spot_light, &spot_light_count](flecs::iter& it) {
+					while (it.next()) {
+						const auto light_field = it.field<SpotLight>(0);
+						const auto transform_field = it.field<GlobalTransform>(1);
+
+						for (auto i : it) {
+							const auto& light = light_field[i];
+							const auto& transform = transform_field[i];
+
+							spot_light[spot_light_count] = PhongSpotLight{
+								.position = glm::vec4(transform.translation, 0.f),
+								.direction = glm::vec4(light.direction, 0.f),
+								.ambient = light.ambient,
+								.diffuse = light.diffuse,
+								.specular = light.specular,
+								.cut_off_angle = glm::cos(glm::radians(light.cut_off_angle)),
+								.outer_cut_off_angle = glm::cos(glm::radians(light.outer_cut_off_angle)),
+								.linear = light.linear,
+								.constant = light.constant,
+								.quadratic = light.quadratic,
+							};
+
+							++spot_light_count;
+						}
+					}
+				});
 
 			for (size_t i = 0; i < phase_items.size(); ++i) {
 				auto& item = phase_items[i];
@@ -623,7 +700,7 @@ se::RenderPhaseUploader se::create_mesh3d_uploader() {
 				}
 
 				const auto& mesh = extracted_meshes[item.extracted_index];
-				const auto mesh_textures = std::vector{ mesh.diffuse_map, mesh.specular_map };
+				const auto mesh_textures = std::vector{ mesh.diffuse_map, mesh.diffuse_map };
 
 				if (i == current_batch_index || phase_items[current_batch_index].textures != mesh_textures || phase_items[current_batch_index].sort_value != static_cast<float>(mesh.group_id)) {
 					current_batch_index = i;
@@ -677,7 +754,7 @@ se::RenderPhaseUploader se::create_mesh3d_uploader() {
 				.offset = static_cast<Uint32>(sizeof(Vertex3d) * MESH3D_MAX_VERTEX_COUNT + sizeof(int) * MESH3D_MAX_INDEX_COUNT)
 			};
 			SDL_GPUBufferRegion instances_buffer_region {
-				.buffer = context.vert_storage_buffer,
+				.buffer = context.vert_storage_buffers[0],
 				.offset = 0,
 				.size = static_cast<Uint32>(sizeof(Mesh3dInstance) * instances_index)
 			};
@@ -689,12 +766,36 @@ se::RenderPhaseUploader se::create_mesh3d_uploader() {
 				.offset = static_cast<Uint32>(sizeof(Vertex3d) * MESH3D_MAX_VERTEX_COUNT + sizeof(int) * MESH3D_MAX_INDEX_COUNT + sizeof(Mesh3dInstance) * instances_index)
 			};
 			SDL_GPUBufferRegion materials_buffer_region {
-				.buffer = context.frag_storage_buffer,
+				.buffer = context.frag_storage_buffers[0],
 				.offset = 0,
 				.size = static_cast<Uint32>(sizeof(PhongMaterial) * instances_index)
 			};
 
 			SDL_UploadToGPUBuffer(copy_pass, &materials_transfer_buffer_location, &materials_buffer_region, false);
+
+			SDL_GPUTransferBufferLocation point_lights_transfer_buffer_location {
+				.transfer_buffer = context.transfer_buffer,
+				.offset = static_cast<Uint32>(sizeof(Vertex3d) * MESH3D_MAX_VERTEX_COUNT + sizeof(int) * MESH3D_MAX_INDEX_COUNT + sizeof(Mesh3dInstance) * instances_index + sizeof(PhongMaterial) * instances_index)
+			};
+			SDL_GPUBufferRegion point_lights_buffer_region {
+				.buffer = context.frag_storage_buffers[1],
+				.offset = 0,
+				.size = static_cast<Uint32>(sizeof(PhongPointLight) * MESH3D_MAX_POINT_LIGHT_COUNT)
+			};
+
+			SDL_UploadToGPUBuffer(copy_pass, &point_lights_transfer_buffer_location, &point_lights_buffer_region, false);
+
+			SDL_GPUTransferBufferLocation spot_lights_transfer_buffer_location {
+				.transfer_buffer = context.transfer_buffer,
+				.offset = static_cast<Uint32>(sizeof(Vertex3d) * MESH3D_MAX_VERTEX_COUNT + sizeof(int) * MESH3D_MAX_INDEX_COUNT + sizeof(Mesh3dInstance) * instances_index + sizeof(PhongMaterial) * instances_index + sizeof(PhongPointLight) * MESH3D_MAX_POINT_LIGHT_COUNT)
+			};
+			SDL_GPUBufferRegion spot_lights_buffer_region {
+				.buffer = context.frag_storage_buffers[2],
+				.offset = 0,
+				.size = static_cast<Uint32>(sizeof(PhongSpotLight) * MESH3D_MAX_POINT_LIGHT_COUNT)
+			};
+
+			SDL_UploadToGPUBuffer(copy_pass, &spot_lights_transfer_buffer_location, &spot_lights_buffer_region, false);
 
 			if (upload_vertex_count == 0 || upload_index_count == 0) {
 				return;

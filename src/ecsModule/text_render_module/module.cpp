@@ -183,7 +183,7 @@ Material se::create_text_material(flecs::world& world) {
 
 	return {
 		.pipeline = pipeline,
-		.sampler = sampler,
+		.samplers = { sampler },
 		.vertex_uniforms = { world.id<DefaultUniform>() },
 	};
 }

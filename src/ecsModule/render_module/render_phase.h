@@ -36,8 +36,9 @@ namespace se {
 	struct PhaseContext {
 		SDL_GPUBuffer* index_buffer = nullptr;
 		SDL_GPUBuffer* vertex_buffer = nullptr;
-		SDL_GPUBuffer* vert_storage_buffer = nullptr;
-		SDL_GPUBuffer* frag_storage_buffer = nullptr;
+
+		std::vector<SDL_GPUBuffer*> vert_storage_buffers;
+		std::vector<SDL_GPUBuffer*> frag_storage_buffers;
 
 		size_t num_indices  = 0;
 		size_t num_vertices = 0;
@@ -46,6 +47,10 @@ namespace se {
 		SDL_GPUTransferBuffer* transfer_buffer = nullptr;
 
 		SDL_GPUIndexElementSize index_element_size;
+
+		// TEMP
+		flecs::query<> point_lights_query;
+		flecs::query<> spot_lights_query;
 	};
 
 	struct RenderItem {

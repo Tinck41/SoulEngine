@@ -12,10 +12,37 @@ namespace se {
 		int draw_calls = 0;
 	};
 
-	struct Light {
+	struct DirLight {
+		glm::vec3 direction;
+
 		Color ambient;
 		Color diffuse;
 		Color specular;
+	};
+
+	struct PointLight {
+		Color ambient;
+		Color diffuse;
+		Color specular;
+
+		float linear;
+		float constant;
+		float quadratic;
+	};
+
+	struct SpotLight {
+		glm::vec3 direction;
+
+		Color ambient;
+		Color diffuse;
+		Color specular;
+
+		float cut_off_angle;
+		float outer_cut_off_angle;
+
+		float linear;
+		float constant;
+		float quadratic;
 	};
 
 	struct RenderDevice {
