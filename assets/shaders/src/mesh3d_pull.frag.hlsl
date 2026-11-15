@@ -77,9 +77,8 @@ float3 calc_dir_light(float3 normal, float3 frag_pos, float3 view_dir, float2 uv
 	float diff = max(dot(normal, light_dir), 0);
 	float3 diffuse = dir_light_diffuse.rgb * (diff * diffuse_map.Sample(diffuse_smp, uv).rgb);
 
-	float3 view_direction = normalize(view_position - frag_pos);
-	float3 reflect_direction = reflect(-light_dir, normal);
-	float spec = pow(max(dot(view_direction, reflect_direction), 0), material.shininess);
+	float3 half_way_dir = normalize(light_dir + view_dir);
+	float spec = pow(max(dot(view_dir, half_way_dir), 0), material.shininess);
 	float3 specular = dir_light_specular.rgb * (spec * specular_map.Sample(specular_smp, uv).rgb);
 
 	return (ambient + diffuse + specular);
@@ -96,9 +95,8 @@ float3 calc_point_light(PointLight light, float3 normal, float3 frag_pos, float3
 	float diff = max(dot(normal, light_dir), 0);
 	float3 diffuse = light.diffuse.rgb * (diff * diffuse_map.Sample(diffuse_smp, uv).rgb);
 
-	float3 view_direction = normalize(view_position - frag_pos);
-	float3 reflect_direction = reflect(-light_dir, normal);
-	float spec = pow(max(dot(view_direction, reflect_direction), 0), material.shininess);
+	float3 half_way_dir = normalize(light_dir + view_dir);
+	float spec = pow(max(dot(view_dir, half_way_dir), 0), material.shininess);
 	float3 specular = light.specular.rgb * (spec * specular_map.Sample(specular_smp, uv).rgb);
 
 	ambient *= attenuation;
@@ -124,9 +122,8 @@ float3 calc_spot_light(SpotLight light, float3 normal, float3 frag_pos, float3 v
 	float diff = max(dot(normal, light_dir), 0);
 	float3 diffuse = light.diffuse.rgb * (diff * diffuse_map.Sample(diffuse_smp, uv).rgb);
 
-	float3 view_direction = normalize(view_position - frag_pos);
-	float3 reflect_direction = reflect(-light_dir, normal);
-	float spec = pow(max(dot(view_direction, reflect_direction), 0), material.shininess);
+	float3 half_way_dir = normalize(light_dir + view_dir);
+	float spec = pow(max(dot(view_dir, half_way_dir), 0), material.shininess);
 	float3 specular = light.specular.rgb * (spec * specular_map.Sample(specular_smp, uv).rgb);
 
 	ambient *= attenuation;
