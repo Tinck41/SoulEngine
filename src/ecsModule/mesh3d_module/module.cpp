@@ -459,7 +459,6 @@ se::Material se::create_mesh3d_material(flecs::world& world) {
 
 	return {
 		.pipeline = pipeline,
-		.sampler = sampler,
 		.samplers = {sampler, sampler2 },
 		.vertex_uniforms = { world.id<DefaultUniform>() },
 		.fragment_uniforms = { world.id<DefaultUniform>(), world.id<PhongDirLight>(), world.id<LightData>() },
