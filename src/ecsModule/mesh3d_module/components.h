@@ -3,6 +3,8 @@
 #include "texture.h"
 #include "tiny_obj_loader.h"
 #include "arena.h"
+#include "gpu_buffer.h"
+#include "flecs.h"
 
 #include <memory>
 #include <unordered_map>
@@ -24,19 +26,16 @@ namespace se {
 		Vertex3d* vertices = nullptr;
 		uint32_t* indices = nullptr;
 
+		size_t vertices_offset = 0;
+		size_t indices_offset = 0;
+
+		size_t vertices_num = 0;
+		size_t indices_num = 0;
+
 		size_t vertices_size = 0;
 		size_t indices_size = 0;
 	};
 
-	struct Mesh3dGpuMeta {
-		uint64_t vertex_offset;
-		uint64_t index_offset;
-	};
-
-	struct Mesh3dGpu {
-		SDL_GPUBuffer* vertex_buffer = nullptr;
-		SDL_GPUBuffer* index_buffer = nullptr;
-	};
 	
 	// static meshed:
 	//  - common buffers(vertex/index/storage)
@@ -119,7 +118,4 @@ namespace se {
 		std::unordered_map<std::string, Mesh3dCachedData> cache; 
 	};
 
-	struct Mesh3dLibrary {
-		//std::unordered_map<uint64_t, 
-	};
 }

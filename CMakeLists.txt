@@ -56,10 +56,6 @@ add_library(${PROJECT_NAME} STATIC
 	src/ecsModule/ui_render_module_new/components.h
 	src/ecsModule/ui_render_module_new/module.h
 	src/ecsModule/ui_render_module_new/module.cpp
-	src/ecsModule/ui_render_module_new/node_helpers.h
-	src/ecsModule/ui_render_module_new/node_helpers.cpp
-	src/ecsModule/ui_render_module_new/text_helpers.h
-	src/ecsModule/ui_render_module_new/text_helpers.cpp
 	#src/ecsModule/common.h
 	#src/ecsModule/uiModule/module.h
 	#src/ecsModule/uiModule/module.cpp
@@ -85,6 +81,7 @@ add_library(${PROJECT_NAME} STATIC
 	#src/ecsModule/renderModule/module.cpp
 	src/ecsModule/render_module/light_uniform.h
 	src/ecsModule/render_module/material.h
+	src/ecsModule/render_module/render_data_extractor.h
 	src/ecsModule/render_module/render_phase.h
 	src/ecsModule/render_module/render_phase.cpp
 	src/ecsModule/render_module/module.h
@@ -131,6 +128,7 @@ add_library(${PROJECT_NAME} STATIC
 	src/utils/visit.h
 	src/debug/profiler.h
 	src/debug/profiler.cpp
+	src/gpu_buffer.h
 )
 
 target_include_directories(${PROJECT_NAME} PUBLIC ${CMAKE_SOURCE_DIR}/vendor/glaze/include)

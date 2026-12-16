@@ -1,18 +1,118 @@
-using ps.UiModule
+using se.Mesh3dModule
+using se.TransformModule
+using se.RenderModule
+using se.SpriteModule
 
-window {
-	Node
-
-	titleBg {
-		Node
-
-		title {
-			Node
-		}
+prefab suv {
+	ObjAsset: {
+		path: "assets/suv.obj",
+		diffuse_map_path: "assets/colormap.png"
 	}
+	PhongMaterial: {
+		shininess: 32,
+	}
+}
 
-	closeButton {
-		Node
+prefab luxure_suv {
+	ObjAsset: {
+		path: "assets/suv-luxury.obj",
+		diffuse_map_path: "assets/colormap.png"
+	}
+	PhongMaterial: {
+		shininess: 32,
+	}
+}
+
+prefab cube {
+	ObjAsset: {
+		path: "assets/cube-tex.obj",
+		diffuse_map_path: "assets/texture.png"
+	}
+	PhongMaterial: {
+		shininess: 32,
+	}
+}
+
+dir_light_source {
+	Transform: {
+		translation: { 0, 2, -1 }
+	}
+	DirLight: {
+		direction: { x: -2, y: -2, z: 0 },
+
+		ambient:  { r: 15,  g: 15,  b: 15  },
+		diffuse:  { r: 100, g: 100, b: 100 },
+		specular: { r: 120, g: 120, b: 120 }
+	}
+}
+
+point_light_source {
+	Transform: {
+		translation: { -2, 2, 0 }
+	}
+	PointLight: {
+		ambient:  { r: 10,  g: 0, b: 0 },
+		diffuse:  { r: 200, g: 0, b: 0 },
+		specular: { r: 255, g: 0, b: 0 }
+
+		linear: 0.09,
+		constant: 1.0,
+		quadratic: 0.032
+	}
+}
+
+point_light_source_2 {
+	Transform: {
+		translation: { 2, 2, 0 }
+	}
+	PointLight: {
+		ambient:  { r: 0,  g: 0, b: 10 },
+		diffuse:  { r: 0, g: 0, b: 200 },
+		specular: { r: 0, g: 0, b: 255 }
+
+		linear: 0.09,
+		constant: 1.0,
+		quadratic: 0.032
+	}
+}
+
+spot_light_source {
+	Transform: {
+		translation: { 0, 0, 2 }
+	}
+	SpotLight: {
+		direction: { 0, 0, -5 }
+
+		ambient:  { r: 25, g: 25, b: 25 },
+		diffuse:  { r: 255, g: 255, b: 255 },
+		specular: { r: 255, g: 255, b: 255 }
+
+		cut_off_angle: 12.5,
+		outer_cut_off_angle: 17.5,
+
+		linear: 0.09,
+		constant: 1.0,
+		quadratic: 0.032
+	}
+}
+
+plane : cube {
+	Transform: {
+		translation: { -50, -3, -50 }
+		scale: { 100, 1, 100 }
+	}
+}
+
+suv_3 : suv {
+	Transform: {
+		translation: { -1, -2, -2 }
+		rotation: { 0, 0, 10 }
+	}
+}
+
+suv_4 : luxure_suv {
+	Transform: {
+		translation: { 1, -2, -2 }
 	}
 }
 

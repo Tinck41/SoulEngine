@@ -84,6 +84,10 @@ namespace se {
 			return max.y - min.y;
 		}
 
+		vec_t get_size() const {
+			return { get_width(), get_height() };
+		}
+
 		bool contains(const Rect& other) const {
 			return glm::all(glm::greaterThanEqual(min, other.min)) && glm::all(glm::lessThanEqual(max, other.max));
 		}

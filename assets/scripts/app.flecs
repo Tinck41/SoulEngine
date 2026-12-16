@@ -1,9 +1,21 @@
-using ps.RenderModule
+using se.RenderModule
 
-$ {
-	Window: {
-		width: 960,
-		height: 510
+renderer {
+	shadow_pass {
+		ShadowPass
+		RenderPhases: {
+			order: [ Opaque3d ]
+		}
+	}
+
+	main_pass {
+		MainPass
+		RenderPhases: {
+			order: [ Opaque3d, Transparent3d, Opaque2d, Transparent2d, TransparentUi ]
+		}
+	}
+
+	RenderPasses: {
+		order: [ shadow_pass, main_pass ]
 	}
 }
-

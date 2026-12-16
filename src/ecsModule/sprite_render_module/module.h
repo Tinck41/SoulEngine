@@ -2,25 +2,25 @@
 
 #include "flecs.h"
 #include "glm.hpp"
+#include "SDL3/SDL_gpu.h"
+#include "gpu_buffer.h"
 
-#include "ecsModule/render_module/render_phase.h"
-#include "ecsModule/render_module/material.h"
-
+#include <cstdint>
 #include <memory>
-#include <unordered_map>
 
 namespace se {
+	// What collection puts into ExtractedRenderData<ExtractedSprite>; the extractor turns it into a SpriteInstance.
 	struct ExtractedSprite {
-		flecs::entity_t entity;
-		flecs::entity_t material_id;
-		SDL_GPUTexture* texture;
-		glm::vec2 texture_size;
+		flecs::entity_t entity = 0;
+
 		glm::vec2 translation;
-		glm::vec2 rotation;
+		glm::vec3 rotation;
 		glm::vec2 scale;
 		glm::vec4 color;
-		glm::vec2 size;
-		glm::vec2 uv;
+
+		glm::vec2 size;          // texture region size in pixels (atlas frame or the whole texture)
+		glm::vec2 uv;            // region origin in pixels
+		glm::vec2 texture_size;
 	};
 
 	struct CirlceUniform {
@@ -29,14 +29,16 @@ namespace se {
 		glm::vec2 center;
 	};
 
-	using ExtractedSprites = std::vector<ExtractedSprite>;
+	// Tags of the instance vertex buffer (RenderDataExtractor) and of the global quad index buffer.
+	struct SpriteInstanceData {};
+	struct SpriteQuadIndices {};
+
+	// Default sprite shader. Set up by an observer when added.
+	struct SpriteRenderer {
+		flecs::entity_t shader_entity = 0;
+	};
 
 	struct SpriteRenderModule {
 		SpriteRenderModule(flecs::world& world);
 	};
-
-	Material create_sprite_material(flecs::world& world);
-	PhaseContext create_sprite_context(flecs::world& world);
-	RenderPhaseExtractor create_sprite_extractor(flecs::world& world, flecs::entity_t helper);
-	RenderPhaseUploader create_sprite_uploader();
 }

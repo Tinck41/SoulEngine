@@ -60,46 +60,6 @@ namespace se {
 		TTF_Text* ttf_data;
 	};
 
-	struct TextStorage {
-		SDL_GPUBuffer* vertex_buffer;
-		SDL_GPUBuffer* index_buffer;
-
-		SDL_GPUTransferBuffer* transfer_buffer;
-	};
-
-	struct TextPipeline {
-		SDL_GPUGraphicsPipeline* pipeline;
-		SDL_GPUSampler* sampler;
-
-		TTF_TextEngine* engine;
-	};
-
-	struct CollectedTextItem {
-		flecs::entity_t entity;
-		std::shared_ptr<Texture> texture;
-		Transform transform;
-		Color color;
-		TTF_Text* ttf_data;
-		float scale;
-	};
-
-	struct CollectedTextItems {
-		std::vector<CollectedTextItem> items;
-		std::unordered_map<flecs::entity_t, size_t> lookup;
-	};
-
-	using CameraCollectedTextItems = std::unordered_map<flecs::entity_t, CollectedTextItems>;
-
-	struct TextBatch {
-		size_t index_offset = 0;
-		size_t num_indices = 0;
-
-		SDL_GPUTexture* texture; // TODO
-	};
-
-	using TextBatches = std::unordered_map<flecs::entity_t, std::vector<TextBatch>>;
-	using CameraTextBatches = std::unordered_map<flecs::entity_t, TextBatches>;
-
 	struct TextModule {
 		TextModule(flecs::world& world);
 	};

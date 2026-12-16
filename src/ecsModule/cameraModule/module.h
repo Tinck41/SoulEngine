@@ -3,6 +3,7 @@
 #include "color.h"
 #include "dag.h"
 #include "flecs.h"
+#include "rect.h"
 #include "vec2.hpp"
 #include "mat4x4.hpp"
 #include "texture.h"
@@ -15,19 +16,55 @@ namespace se {
 	using CameraCompositionGraph = Dag<flecs::entity>;
 
 	struct Camera {
-		glm::vec2 viewport;
-		glm::vec2 offset;
-		glm::mat4 projection;
+		struct Auto {};
+		struct Empty {};
 
-		std::variant<std::monostate, flecs::entity_t, std::shared_ptr<Texture>> render_target;
-		SDL_GPUTexture* depth_texture = nullptr;
+		float fov = 60.f;
+
+		RectF viewport;
+
+		// Flecs constructs components as `new (ptr) T` (no value-init), and without GLM_FORCE_CTOR_INIT
+		// glm leaves vectors and matrices uninitialized, so the defaults are explicit.
+		glm::vec3 look_at{ 0.f };
+		glm::vec2 offset{ 0.f };
+
+		float near_plane = 1.f;
+		float far_plane = 1000.f;
+
+		glm::mat4 view{ 1.f };       // Camera3d: lookAt(position, look_at)
+		glm::mat4 projection{ 1.f }; // screen ortho projection (2D and UI)
+
+		std::variant<Auto, Empty, flecs::entity_t, std::shared_ptr<Texture>> render_target = Auto{};
 
 		Color clear_color = TRANSPARENT;
 
-		SDL_GPULoadOp load_op = SDL_GPU_LOADOP_CLEAR;
-
 		bool skip_visible_check = false;
+		bool has_color_target = false;
 	};
+
+	struct RenderTarget {
+		struct WindowEntity {
+			flecs::entity_t entity;
+		};
+
+		struct TextureEntity {
+			flecs::entity_t entity;
+		};
+
+		struct Texture {
+			std::shared_ptr<se::Texture> ptr;
+		};
+	};
+
+	struct RenderTexture {
+		SDL_GPUTexture* texture = nullptr;
+	};
+
+	struct Camera3d {
+		SDL_GPUTexture* depth_texture = nullptr;
+	};
+
+	struct Camera2d {};
 
 	struct WindowResize {
 		flecs::entity_t window_entity;

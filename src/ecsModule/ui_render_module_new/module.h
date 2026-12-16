@@ -13,5 +13,4 @@ namespace se {
 		TTF_TextEngine* text_engine;
 	};
 
-	glm::mat4 extract_ui_view(const Camera& camera, const GlobalTransform& transfrom);
 }

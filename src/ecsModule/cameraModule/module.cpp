@@ -9,6 +9,7 @@
 #include "ecsModule/windowModule/module.h"
 #include "ecsModule/windowModule/components.h"
 #include "ext/matrix_clip_space.hpp"
+#include "ext/matrix_transform.hpp"
 #include "spdlog/spdlog.h"
 
 using namespace se;
@@ -23,6 +24,11 @@ CameraModule::CameraModule(flecs::world& world) {
 	//world.import<TimeModule>();
 	//world.import<RenderModule>();
 
+	world.component<RenderTexture>();
+	world.component<RenderTarget>()
+		.add(flecs::With, world.component<RenderTexture>())
+		.add(flecs::Relationship);
+
 	// NOTE: requires RenderModule::CameraCompositionPipeline
 	world.component<CameraCompositionGraph>()
 		.add(flecs::Singleton);
@@ -34,6 +40,10 @@ CameraModule::CameraModule(flecs::world& world) {
 		.member<std::uint32_t>("mask");
 
 	world.component<Camera>()
+		.member<float>("fov")
+		.member<glm::vec3>("look_at")
+		.member<glm::vec2>("viewport")
+		.member<glm::vec2>("offset")
 		.add(flecs::With, world.component<RenderLayers>())
 		.add(flecs::With, world.component<VisibleEntities>())
 		.add(flecs::With, world.component<Transform>())
@@ -41,9 +51,11 @@ CameraModule::CameraModule(flecs::world& world) {
 //		.add(flecs::With, world.component<Velocity>())
 		.add(flecs::Exclusive);
 
-	world.component<Camera>()
-		.member<glm::vec2>("viewport")
-		.member<glm::vec2>("offset");
+	world.component<Camera2d>()
+		.add(flecs::With, world.component<Camera>());
+
+	world.component<Camera3d>()
+		.add(flecs::With, world.component<Camera>());
 
 	world.component<Visible2d>()
 		.member<bool>("value");
@@ -59,13 +71,13 @@ CameraModule::CameraModule(flecs::world& world) {
 	world.observer<Camera>()
 		.event(flecs::OnAdd)
 		.each([main_window_query](Camera& camera) {
-			if (!std::holds_alternative<std::monostate>(camera.render_target)) {
+			if (!std::holds_alternative<Camera::Auto>(camera.render_target)) {
 				return;
 			}
 
 			main_window_query.each([&](flecs::entity entity, Window& window) {
 				camera.projection = glm::ortho(0.f, static_cast<float>(window.width), static_cast<float>(window.height), 0.f, -1.f, 1.f);
-				camera.viewport = glm::vec2(window.width, window.height);
+				camera.viewport = RectF::from_xy_wh(0.f, 0.f, window.width, window.height);
 				camera.render_target = entity;
 			});
 		});
@@ -77,17 +89,17 @@ CameraModule::CameraModule(flecs::world& world) {
 				auto window = world.entity(std::get<flecs::entity_t>(camera.render_target)).get<Window>();
 
 				camera.projection = glm::ortho(0.f, static_cast<float>(window.width), static_cast<float>(window.height), 0.f, -1.f, 1.f);
-				camera.viewport = glm::vec2(window.width, window.height);
+				camera.viewport = RectF::from_xy_wh(0.f, 0.f, window.width, window.height);
 			}
 			else if (std::holds_alternative<std::shared_ptr<Texture>>(camera.render_target)) {
 				const auto texture = std::get<std::shared_ptr<Texture>>(camera.render_target);
 
-				camera.viewport = texture->get_size();
+				camera.viewport = RectF::from_xy_size(0.f, 0.f, texture->get_size());
 			}
-			else {
+			else if (std::holds_alternative<Camera::Auto>(camera.render_target)) {
 				main_window_query.each([&](flecs::entity entity, Window& window) {
 					camera.projection = glm::ortho(0.f, static_cast<float>(window.width), static_cast<float>(window.height), 0.f, -1.f, 1.f);
-					camera.viewport = glm::vec2(window.width, window.height);
+					camera.viewport = RectF::from_xy_wh(0.f, 0.f, window.width, window.height);
 					camera.render_target = entity;
 				});
 			}
@@ -100,21 +112,21 @@ CameraModule::CameraModule(flecs::world& world) {
 
 			if (std::holds_alternative<flecs::entity_t>(camera.render_target) && std::get<flecs::entity_t>(camera.render_target) == eventData->window_entity) {
 				camera.projection = glm::ortho(0.f, static_cast<float>(eventData->width), static_cast<float>(eventData->height), 0.f, -1.f, 1.f);
-				camera.viewport = glm::vec2(eventData->width, eventData->height);
+				camera.viewport = RectF::from_xy_wh(0.f, 0.f, eventData->width, eventData->height);
 			}
-		});
-
-	world.system<Camera, GlobalTransform, Aabb>()
-		.kind(Phases::Update)
-		.each([](Camera& camera, GlobalTransform& transform, Aabb& aabb) {
-			aabb.min = transform.translation;
-			aabb.max = glm::vec2(transform.translation) + camera.viewport;
 		});
 
 	world.system<Visible2d>()
 		.kind(Phases::PreUpdate)
 		.each([](flecs::entity entity, Visible2d& visible) {
 			visible.value = false;
+		});
+
+	world.system<Camera, GlobalTransform, Aabb>()
+		.kind(Phases::Update)
+		.each([](Camera& camera, GlobalTransform& transform, Aabb& aabb) {
+			aabb.min = transform.translation;
+			aabb.max = glm::vec2(transform.translation) + glm::vec2(camera.viewport.get_width(), camera.viewport.get_height());
 		});
 
 	auto visible_query = world.query<Aabb, Visible2d, RenderLayers>();
@@ -130,7 +142,7 @@ CameraModule::CameraModule(flecs::world& world) {
 
 			Aabb camera_aabb{
 				.min = glm::vec2(transform.translation),
-				.max = glm::vec2(transform.translation) + camera.viewport,
+				.max = glm::vec2(transform.translation) + glm::vec2(camera.viewport.get_width(), camera.viewport.get_height()),
 			};
 
 			visible_query.each([&](flecs::entity entity, Aabb& other_aabb, Visible2d& visible, RenderLayers& render_layers) {
@@ -143,6 +155,32 @@ CameraModule::CameraModule(flecs::world& world) {
 				}
 			});
 		});
+
+	// Camera view matrix; runs after CalcTransform so the view uses this frame's transform.
+	world.system<Camera, GlobalTransform>()
+		.kind(Phases::CollectRenderData)
+		.each([](Camera& camera, GlobalTransform& transform) {
+			// look_at equals the position: the direction is undefined, look along -Z
+			const auto target = glm::length(camera.look_at - transform.translation) > 1e-5f
+				? camera.look_at
+				: transform.translation + glm::vec3(0.f, 0.f, -1.f);
+
+			camera.view = glm::lookAt(transform.translation, target, glm::vec3(0.f, 1.f, 0.f));
+		});
+
+	world.system<RenderTexture, Window>()
+		.with<RenderTarget>().second<RenderTarget::WindowEntity>("$target")
+		.term_at(1).src("$target")
+		.kind(Phases::PreRender)
+		.each([](RenderTexture& render_texture, Window& window) {
+			render_texture.texture = window.swapchain_texture;
+		});
+
+	//world.system<RenderTexture, flecs::pair<RenderTarget, RenderTarget::Texture>>()
+	//	.kind(Phases::PostUpdate)
+	//	.each([](RenderTexture& render_texture, flecs::pair<RenderTarget, RenderTarget::Texture>& texture) {
+	//		render_texture.texture = &texture->ptr->get_gpu_texture();
+	//	});
 
 	//world.system<Application, Camera>()
 	//	.kind(Phases::Update)

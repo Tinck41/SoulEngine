@@ -14,6 +14,9 @@ cbuffer DirLight : register(b1, space3) {
 cbuffer LightInfo : register(b2, space3) {
 	uint point_light_count;
 	uint spot_light_count;
+
+	float2 padding;
+	float4x4 pad;
 }
 
 struct PointLight {
@@ -56,21 +59,56 @@ struct Input {
 	float2 uv : TEXCOORD1;
 	float3 normal : TEXCOORD2;
 	float3 frag_pos : TEXCOORD3;
-	uint flags : TEXCOORD4;
-	uint id : TEXCOORD5;
+	float4 frag_pos_light_space : TEXCOORD4;
+	uint flags : TEXCOORD5;
+	uint id : TEXCOORD6;
 };
 
 Texture2D<float4> diffuse_map : register(t0, space2);
 Texture2D<float4> specular_map : register(t1, space2);
-StructuredBuffer<Material> MaterialBuffer : register(t2, space2);
-StructuredBuffer<PointLight> PointLightBuffer : register(t3, space2);
-StructuredBuffer<SpotLight> SpotLightBuffer : register(t4, space2);
+Texture2D<float> shadow_map : register(t2, space2);
+StructuredBuffer<Material> MaterialBuffer : register(t3, space2);
+StructuredBuffer<PointLight> PointLightBuffer : register(t4, space2);
+StructuredBuffer<SpotLight> SpotLightBuffer : register(t5, space2);
 SamplerState diffuse_smp : register(s0, space2);
 SamplerState specular_smp : register(s1, space2);
+SamplerState shadow_smp : register(s2, space2);
 
 static const uint TEXTURED = 1u << 0;
 
-float3 calc_dir_light(float3 normal, float3 frag_pos, float3 view_dir, float2 uv, Material material) {
+float calculate_shadow(float4 frag_pos_light_space, float bias) {
+	float3 proj_coords = frag_pos_light_space.xyz / frag_pos_light_space.w;
+
+	if (proj_coords.z > 1.0) {
+		return 0.0;
+	}
+
+	float2 uv = float2(
+		proj_coords.x * 0.5 + 0.5,
+		0.5 - proj_coords.y * 0.5
+	);
+
+	uint width, height;
+	shadow_map.GetDimensions(width, height);
+
+	float2 texel_size = 1.0 / float2(width, height);
+
+	float current_depth = proj_coords.z;
+	float shadow = 0.0;
+
+	for (int x = -1; x <= 1; ++x) {
+		for (int y = -1; y <= 1; ++y) {
+			float2 offset = float2(x, y) * texel_size;
+			float pcf_depth = shadow_map.Sample( shadow_smp, uv + offset).r;
+
+			shadow += current_depth - bias > pcf_depth ? 1.0 : 0.0;
+		}
+	}
+
+	return shadow / 9.0;
+}
+
+float3 calc_dir_light(float3 normal, float3 frag_pos, float3 view_dir, float2 uv, float shadow, Material material) {
 	float3 ambient = dir_light_ambient.rgb * diffuse_map.Sample(diffuse_smp, uv).rgb;
 
 	float3 light_dir = normalize(-dir_light_direction.xyz);
@@ -81,7 +119,7 @@ float3 calc_dir_light(float3 normal, float3 frag_pos, float3 view_dir, float2 uv
 	float spec = pow(max(dot(view_dir, half_way_dir), 0), material.shininess);
 	float3 specular = dir_light_specular.rgb * (spec * specular_map.Sample(specular_smp, uv).rgb);
 
-	return (ambient + diffuse + specular);
+	return (ambient + (1.0 - shadow) * (diffuse + specular));
 }
 
 float3 calc_point_light(PointLight light, float3 normal, float3 frag_pos, float3 view_dir, float2 uv, Material material) {
@@ -139,10 +177,14 @@ float3 calc_spot_light(SpotLight light, float3 normal, float3 frag_pos, float3 v
 float4 main(Input input) : SV_Target0 {
 	Material material = MaterialBuffer[input.id];
 
+	float3 light_dir = normalize(-dir_light_direction.xyz);
+	float bias = max(0.05 * (1.0 - dot(input.normal, light_dir)), 0.005);  
+	float shadow = calculate_shadow(input.frag_pos_light_space, bias);
+
 	float3 normal = normalize(input.normal);
 	float3 view_direction = normalize(view_position - input.frag_pos);
 
-	float3 result = calc_dir_light(normal, input.frag_pos, view_direction, input.uv, material);
+	float3 result = calc_dir_light(normal, input.frag_pos, view_direction, input.uv, shadow, material);
 
 	for (int i = 0; i < point_light_count; ++i) {
 		result += calc_point_light(PointLightBuffer[i], normal, input.frag_pos, view_direction, input.uv, material);

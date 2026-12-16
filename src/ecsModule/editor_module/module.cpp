@@ -42,7 +42,7 @@ EditorModule::EditorModule(flecs::world& world) {
 			im.begin_frame();
 		});
 
-	auto query = world.query<RenderPhase>();
+	auto query = world.query<RenderPhases>();
 
 	world.system<editor::Immediate>()
 		.kind(Phases::Update)
@@ -78,7 +78,7 @@ EditorModule::EditorModule(flecs::world& world) {
 			}
 
 			if (draw_test) {
-				world.query<RenderPhase>().run([&](flecs::iter& it) {
+				world.query<RenderPhases>().run([&](flecs::iter& it) {
 					while (it.next()) {
 						for (auto i : it) {
 							const auto entity = it.entity(i);
