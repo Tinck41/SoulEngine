@@ -114,6 +114,7 @@ RenderModule::RenderModule(flecs::world& world) {
 		.member(&ClipContent::min, "min")
 		.member(&ClipContent::max, "max");
 
+	world.component<Skybox>();
 	world.component<Opaque3d>();
 	world.component<Transparent3d>().set<PhaseSort>({ PhaseSort::Mode::BackToFront });
 	world.component<Opaque2d>();

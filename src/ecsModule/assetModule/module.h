@@ -19,6 +19,7 @@ namespace se {
 		void update();
 
 		std::shared_ptr<Texture> load_texture(SDL_GPUDevice& gpu, const std::string& path);
+		std::shared_ptr<Texture> load_cubemap(SDL_GPUDevice& gpu, const std::string& id, const std::array<std::string, 6>& faces_path);
 		std::shared_ptr<Font> load_font(const std::string& path);
 		std::shared_ptr<Font> load_font(const std::string& path, float size);
 	private:

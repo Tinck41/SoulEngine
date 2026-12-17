@@ -150,6 +150,7 @@ namespace se {
 		float quadratic;
 	};
 
+	struct Skybox {};
 	struct Opaque3d {};
 	struct Transparent3d {};
 	struct Opaque2d {};
