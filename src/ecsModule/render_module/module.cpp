@@ -17,6 +17,9 @@
 #include "utils/visit.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
 #include <format>
 
 using namespace se;
@@ -55,6 +58,95 @@ LayoutBuffers make_layout_buffers(flecs::world& world, const RenderBufferLayout&
 	return result;
 }
 
+// Projection of one shadow view and the world size of one shadow texel at unit distance from the
+// light (for the normal offset bias in the shader).
+struct ShadowProjection {
+	glm::mat4 view_proj;
+	float texel_at_unit_distance;
+};
+
+// Guard band: the field of view is widened so that the inner tile_size - 2 * guard texels cover exactly
+// the face (or the cone), and PCF taps next to its edge stay inside the tile.
+constexpr float SHADOW_TILE_GUARD = 2.f;
+
+// One point shadow cube face (+X, -X, +Y, -Y, +Z, -Z). Orientation (up vector) is arbitrary:
+// sampling selects the face by the major axis and reprojects with this same matrix.
+ShadowProjection point_shadow_projection(const glm::vec3& position, std::uint8_t face, const PointLight& light, const ShadowAtlas& atlas) {
+	static const std::array<glm::vec3, 6> directions = {
+		glm::vec3{  1.f,  0.f,  0.f },
+		glm::vec3{ -1.f,  0.f,  0.f },
+		glm::vec3{  0.f,  1.f,  0.f },
+		glm::vec3{  0.f, -1.f,  0.f },
+		glm::vec3{  0.f,  0.f,  1.f },
+		glm::vec3{  0.f,  0.f, -1.f },
+	};
+
+	static const std::array<glm::vec3, 6> ups = {
+		glm::vec3{ 0.f, 1.f,  0.f },
+		glm::vec3{ 0.f, 1.f,  0.f },
+		glm::vec3{ 0.f, 0.f, -1.f },
+		glm::vec3{ 0.f, 0.f,  1.f },
+		glm::vec3{ 0.f, 1.f,  0.f },
+		glm::vec3{ 0.f, 1.f,  0.f },
+	};
+
+	const auto tile     = static_cast<float>(atlas.tile_size);
+	const auto tan_half = tile / (tile - 2.f * SHADOW_TILE_GUARD); // tan(45 deg) widened by the guard band
+
+	const auto view = glm::lookAt(position, position + directions[face], ups[face]);
+	const auto proj = glm::perspectiveZO(2.f * std::atan(tan_half), 1.f, light.shadow_near, light.shadow_far);
+
+	return { proj * view, 2.f * tan_half / tile };
+}
+
+// Spot light shadow: a perspective view along the spot direction covering the outer cone.
+ShadowProjection spot_shadow_projection(const glm::vec3& position, const SpotLight& light, const ShadowAtlas& atlas) {
+	const auto tile      = static_cast<float>(atlas.tile_size);
+	const auto half_cone = glm::radians(glm::clamp(light.outer_cut_off_angle, 1.f, 85.f));
+	const auto tan_half  = std::tan(half_cone) * tile / (tile - 2.f * SHADOW_TILE_GUARD);
+
+	const auto length    = glm::length(light.direction);
+	const auto direction = length > 1e-5f ? light.direction / length : glm::vec3(0.f, 0.f, -1.f);
+	const auto up        = std::abs(direction.y) > 0.99f ? glm::vec3(0.f, 0.f, 1.f) : glm::vec3(0.f, 1.f, 0.f);
+
+	const auto view = glm::lookAt(position, position + direction, up);
+	const auto proj = glm::perspectiveZO(2.f * std::atan(tan_half), 1.f, light.shadow_near, light.shadow_far);
+
+	return { proj * view, 2.f * tan_half / tile };
+}
+
+// Takes `count` atlas tiles for a shadow casting light and creates one child shadow view per tile.
+void create_shadow_views(flecs::entity light, std::uint8_t count) {
+	auto world  = light.world();
+	auto& atlas = world.get_mut<ShadowAtlas>();
+
+	if (atlas.free_tiles.size() < count) {
+		spdlog::warn("[render]: shadow atlas is full ({} tiles), {} casts no shadow", atlas.tile_count(), light.path().c_str());
+		return;
+	}
+
+	ShadowAllocation allocation{ .count = count };
+
+	for (std::uint8_t i = 0; i < count; ++i) {
+		allocation.tiles[i] = atlas.free_tiles.back();
+		atlas.free_tiles.pop_back();
+	}
+
+	light.set(allocation);
+
+	for (std::uint8_t face = 0; face < count; ++face) {
+		world.entity(light, std::format("shadow_view_{}", face).c_str())
+			.set<ShadowFace>({ face })
+			.set<RenderView>({
+				.viewport       = { .rect = atlas.tile_rect(allocation.tiles[face]) },
+				.depth_texture  = atlas.texture,
+				.load_op        = SDL_GPU_LOADOP_CLEAR,
+				.depth_store_op = SDL_GPU_STOREOP_STORE,
+			})
+			.add<ViewOf, ShadowPass>();
+	}
+}
+
 RenderModule::RenderModule(flecs::world& world) {
 	world.module<RenderModule>();
 
@@ -86,7 +178,18 @@ RenderModule::RenderModule(flecs::world& world) {
 		.member(&PointLight::specular, "specular")
 		.member(&PointLight::linear, "linear")
 		.member(&PointLight::constant, "constant")
-		.member(&PointLight::quadratic, "quadratic");
+		.member(&PointLight::quadratic, "quadratic")
+		.member(&PointLight::shadow_near, "shadow_near")
+		.member(&PointLight::shadow_far, "shadow_far");
+
+	world.component<CastShadows>();
+	world.component<ShadowFace>()
+		.member(&ShadowFace::face, "face");
+	world.component<ShadowAllocation>();
+	world.component<ShadowAtlas>()
+		.add(flecs::Singleton);
+	world.component<ShadowAtlasMap>();
+	world.component<ShadowViewData>();
 
 	world.component<SpotLight>()
 		.member(&SpotLight::direction, "direction")
@@ -97,7 +200,9 @@ RenderModule::RenderModule(flecs::world& world) {
 		.member(&SpotLight::outer_cut_off_angle, "outer_cut_off_angle")
 		.member(&SpotLight::linear, "linear")
 		.member(&SpotLight::constant, "constant")
-		.member(&SpotLight::quadratic, "quadratic");
+		.member(&SpotLight::quadratic, "quadratic")
+		.member(&SpotLight::shadow_near, "shadow_near")
+		.member(&SpotLight::shadow_far, "shadow_far");
 
 	world.component<PhongMaterial>()
 		.member(&PhongMaterial::shininess, "shininess")
@@ -173,13 +278,64 @@ RenderModule::RenderModule(flecs::world& world) {
 			entity.add<ViewOf, MainPass>();
 		});
 
+	// Shadow casting lights take atlas tiles and get child shadow views: 6 for a point light
+	// (one per cube face), 1 for a spot light.
+	world.observer<const PointLight>()
+		.with<CastShadows>()
+		.without<ShadowAllocation>()
+		.event(flecs::OnAdd)
+		.each([](flecs::entity light, const PointLight&) {
+			create_shadow_views(light, 6);
+		});
+
+	world.observer<const SpotLight>()
+		.with<CastShadows>()
+		.without<ShadowAllocation>()
+		.event(flecs::OnAdd)
+		.each([](flecs::entity light, const SpotLight&) {
+			create_shadow_views(light, 1);
+		});
+
+	// The light stops casting shadows: drop its allocation (the observer below frees the tiles).
+	world.observer<const PointLight>()
+		.with<CastShadows>()
+		.event(flecs::OnRemove)
+		.each([](flecs::entity light, const PointLight&) {
+			light.remove<ShadowAllocation>();
+		});
+
+	world.observer<const SpotLight>()
+		.with<CastShadows>()
+		.event(flecs::OnRemove)
+		.each([](flecs::entity light, const SpotLight&) {
+			light.remove<ShadowAllocation>();
+		});
+
+	// Frees the atlas tiles and removes the shadow views. On entity deletion the children are
+	// already deleted through ChildOf, so only the tiles are returned.
+	world.observer<const ShadowAllocation>()
+		.event(flecs::OnRemove)
+		.each([](flecs::entity light, const ShadowAllocation& allocation) {
+			auto& atlas = light.world().get_mut<ShadowAtlas>();
+
+			for (std::uint8_t i = 0; i < allocation.count; ++i) {
+				atlas.free_tiles.push_back(allocation.tiles[i]);
+			}
+
+			light.children([](flecs::entity child) {
+				if (child.has<ShadowFace>()) {
+					child.destruct();
+				}
+			});
+		});
+
 	world.observer<RenderView, RenderDevice>()
 		.with<DirLight>().filter()
 		.term_at(1).src<RenderDevice>()
 		.event(flecs::OnAdd)
 		.each([](flecs::entity entity, RenderView& view, RenderDevice& device) {
 			auto depth_texture_create_info = SDL_GPUTextureCreateInfo{
-				.format = SDL_GPU_TEXTUREFORMAT_D16_UNORM,
+				.format = SHADOW_DEPTH_FORMAT,
 				.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
 				.width = static_cast<Uint32>(1024),
 				.height = static_cast<Uint32>(1024),
@@ -259,8 +415,27 @@ RenderModule::RenderModule(flecs::world& world) {
 
 	// ---- Phases::CollectRenderData ----
 
-	auto point_light_q = world.query<PointLight, GlobalTransform>();
-	auto spot_light_q = world.query<SpotLight, GlobalTransform>();
+	auto point_light_q = world.query<const PointLight, const GlobalTransform, const ShadowAllocation*>();
+	auto spot_light_q = world.query<const SpotLight, const GlobalTransform, const ShadowAllocation*>();
+
+	// Shadow views follow their light: view_proj from the parent's position, direction and shadow range.
+	world.system<RenderView, const ShadowFace, const PointLight, const GlobalTransform, const ShadowAtlas>()
+		.term_at(2).parent()
+		.term_at(3).parent()
+		.term_at(4).src<ShadowAtlas>()
+		.kind(Phases::CollectRenderData)
+		.each([](RenderView& view, const ShadowFace& face, const PointLight& light, const GlobalTransform& transform, const ShadowAtlas& atlas) {
+			view.view_proj = point_shadow_projection(transform.translation, face.face, light, atlas).view_proj;
+		});
+
+	world.system<RenderView, const ShadowFace, const SpotLight, const GlobalTransform, const ShadowAtlas>()
+		.term_at(2).parent()
+		.term_at(3).parent()
+		.term_at(4).src<ShadowAtlas>()
+		.kind(Phases::CollectRenderData)
+		.each([](RenderView& view, const ShadowFace&, const SpotLight& light, const GlobalTransform& transform, const ShadowAtlas& atlas) {
+			view.view_proj = spot_shadow_projection(transform.translation, light, atlas).view_proj;
+		});
 
 	// Lights: fill the global buffers; the shared upload system in PrepareRenderData uploads them.
 	// Runs after CalcTransform, so the light positions are those of the current frame.
@@ -272,11 +447,34 @@ RenderModule::RenderModule(flecs::world& world) {
 
 			auto& point_lights = global_buffer<PhongPointLight>(world, world.id<PhongPointLight>());
 			auto& spot_lights  = global_buffer<PhongSpotLight>(world, world.id<PhongSpotLight>());
+			auto& shadow_views = global_buffer<ShadowViewData>(world, world.id<ShadowViewData>());
+
+			const auto& atlas = world.get<ShadowAtlas>();
 
 			point_lights.clear();
 			spot_lights.clear();
+			shadow_views.clear();
 
-			point_light_q.each([&](const PointLight& light, const GlobalTransform& transform) {
+			// the same projections the shadow views render with: sampling reprojects into the tile
+			auto push_shadow_view = [&](const ShadowProjection& projection, std::uint32_t tile) {
+				shadow_views.push_back({
+					.view_proj = projection.view_proj,
+					.uv_rect   = atlas.uv_rect(tile),
+					.params    = glm::vec4(projection.texel_at_unit_distance, 0.f, 0.f, 0.f),
+				});
+			};
+
+			point_light_q.each([&](const PointLight& light, const GlobalTransform& transform, const ShadowAllocation* shadow) {
+				std::int32_t shadow_index = -1;
+
+				if (shadow && shadow->count == 6) {
+					shadow_index = static_cast<std::int32_t>(shadow_views.total_size());
+
+					for (std::uint8_t face = 0; face < 6; ++face) {
+						push_shadow_view(point_shadow_projection(transform.translation, face, light, atlas), shadow->tiles[face]);
+					}
+				}
+
 				point_lights.push_back({
 					.position = glm::vec4(transform.translation, 0.f),
 					.ambient = light.ambient,
@@ -284,20 +482,33 @@ RenderModule::RenderModule(flecs::world& world) {
 					.specular = light.specular,
 					.linear = light.linear,
 					.constant = light.constant,
-					.quadratic = light.quadratic
+					.quadratic = light.quadratic,
+					.shadow_index = shadow_index,
 				});
 			});
 
-			spot_light_q.each([&](const SpotLight& light, const GlobalTransform& transform) {
+			spot_light_q.each([&](const SpotLight& light, const GlobalTransform& transform, const ShadowAllocation* shadow) {
+				std::int32_t shadow_index = -1;
+
+				if (shadow && shadow->count == 1) {
+					shadow_index = static_cast<std::int32_t>(shadow_views.total_size());
+
+					push_shadow_view(spot_shadow_projection(transform.translation, light, atlas), shadow->tiles[0]);
+				}
+
 				spot_lights.push_back({
 					.position = glm::vec4(transform.translation, 0.f),
 					.direction = glm::vec4(light.direction, 0.f),
 					.ambient = light.ambient,
 					.diffuse = light.diffuse,
 					.specular = light.specular,
+					// the shader compares cosines: theta = dot(light_dir, -spot_dir)
+					.cut_off_angle = glm::cos(glm::radians(light.cut_off_angle)),
+					.outer_cut_off_angle = glm::cos(glm::radians(light.outer_cut_off_angle)),
 					.linear = light.linear,
 					.constant = light.constant,
-					.quadratic = light.quadratic
+					.quadratic = light.quadratic,
+					.shadow_index = shadow_index,
 				});
 			});
 
@@ -704,7 +915,7 @@ RenderModule::RenderModule(flecs::world& world) {
 			glm::vec3 pos = scene_center - dir * distance;
 
 			glm::mat4 light_view = glm::lookAt(pos, scene_center, up);
-			glm::mat4 light_proj = glm::ortho(-extent, extent, -extent, extent, near_plane, far_plane);
+			glm::mat4 light_proj = glm::orthoZO(-extent, extent, -extent, extent, near_plane, far_plane); // [0, 1] depth (Metal)
 
 			view.load_op = SDL_GPU_LOADOP_CLEAR;
 			view.depth_store_op = SDL_GPU_STOREOP_STORE;
@@ -815,9 +1026,22 @@ RenderModule::RenderModule(flecs::world& world) {
 					});
 				});
 
+				// views sharing targets end up adjacent, so they can share one render pass
 				std::ranges::sort(views, std::less<>{}, [](const ViewRef& r) {
-					return std::pair{ r.view->order, r.entity.id() };
+					return std::tuple{ r.view->order, r.view->target_texture, r.view->depth_texture, r.view->layer, r.entity.id() };
 				});
+
+				SDL_GPURenderPass* render_pass = nullptr;
+				const RenderView* pass_view = nullptr; // view whose targets and load ops opened render_pass
+
+				auto end_render_pass = [&] {
+					if (render_pass) {
+						SDL_EndGPURenderPass(render_pass);
+
+						render_pass = nullptr;
+						pass_view   = nullptr;
+					}
+				};
 
 				for (const auto [view_entity, view] : views) {
 					if (!view_entity.has<BoundTo>(pass_entity)) {
@@ -830,28 +1054,60 @@ RenderModule::RenderModule(flecs::world& world) {
 
 					const auto* view_buffers = view_entity.try_get<ViewRenderBuffers>();
 
-					auto color_target = SDL_GPUColorTargetInfo{
-						.texture = view->target_texture,
-						.clear_color = view->clear_color,
-						.load_op = view->load_op,
-						.store_op = SDL_GPU_STOREOP_STORE
-					};
-					auto depth_stencil_target = SDL_GPUDepthStencilTargetInfo{
-						.texture = view->depth_texture,
-						.clear_depth = 1.f,
-						.load_op = SDL_GPU_LOADOP_CLEAR,
-						.store_op = view->depth_store_op,
-					};
+					const glm::ivec2 viewport_origin = view->viewport.rect.min;
+					const glm::ivec2 viewport_size   = view->viewport.rect.get_size();
 
-					auto render_pass = SDL_BeginGPURenderPass(cmd,
-						view->target_texture ? &color_target : nullptr,
-						view->target_texture ? 1 : 0,
-						view->depth_texture ? &depth_stencil_target : nullptr
-					);
+					const bool has_viewport = viewport_size.x > 0 && viewport_size.y > 0;
 
-					const glm::ivec2 viewport_size = view->viewport.rect.get_size();
+					// continue the open pass only with an explicit viewport: without one the view
+					// expects the full target, which a previous view may have narrowed
+					const bool same_targets = render_pass && has_viewport
+						&& pass_view->target_texture == view->target_texture
+						&& pass_view->depth_texture  == view->depth_texture
+						&& pass_view->layer          == view->layer;
 
-					SDL_PushGPUDebugGroup(cmd, std::format("camera: {}", view_entity.name().size() != 0 ? std::string(view_entity.name()) : std::to_string(view_entity.id())).c_str());
+					if (!same_targets) {
+						end_render_pass();
+
+						auto color_target = SDL_GPUColorTargetInfo{
+							.texture = view->target_texture,
+							.layer_or_depth_plane = view->layer,
+							.clear_color = view->clear_color,
+							.load_op = view->load_op,
+							.store_op = SDL_GPU_STOREOP_STORE
+						};
+						auto depth_stencil_target = SDL_GPUDepthStencilTargetInfo{
+							.texture = view->depth_texture,
+							.clear_depth = 1.f,
+							.load_op = SDL_GPU_LOADOP_CLEAR,
+							.store_op = view->depth_store_op,
+							.layer = view->layer,
+						};
+
+						render_pass = SDL_BeginGPURenderPass(cmd,
+							view->target_texture ? &color_target : nullptr,
+							view->target_texture ? 1 : 0,
+							view->depth_texture ? &depth_stencil_target : nullptr
+						);
+						pass_view = view;
+					}
+
+					if (has_viewport) {
+						const auto gpu_viewport = SDL_GPUViewport{
+							.x = static_cast<float>(viewport_origin.x),
+							.y = static_cast<float>(viewport_origin.y),
+							.w = static_cast<float>(viewport_size.x),
+							.h = static_cast<float>(viewport_size.y),
+							.min_depth = view->viewport.min_depth,
+							.max_depth = view->viewport.max_depth,
+						};
+						const auto scissor = SDL_Rect{ viewport_origin.x, viewport_origin.y, viewport_size.x, viewport_size.y };
+
+						SDL_SetGPUViewport(render_pass, &gpu_viewport);
+						SDL_SetGPUScissor(render_pass, &scissor);
+					}
+
+					SDL_PushGPUDebugGroup(cmd, std::format("view: {}", view_entity.name().size() != 0 ? std::string(view_entity.name()) : std::to_string(view_entity.id())).c_str());
 
 					// --- resource binding by layout slots ---
 
@@ -967,14 +1223,14 @@ RenderModule::RenderModule(flecs::world& world) {
 								last_scissor = item.scissor;
 
 								if (last_scissor) {
-									auto temp = RectI::clamp(last_scissor.value(), RectI::from_xy_size(0, 0, viewport_size)).to_sdl_rect();
+									auto temp = RectI::clamp(last_scissor.value(), RectI::from_xy_size(viewport_origin.x, viewport_origin.y, viewport_size)).to_sdl_rect();
 
 									SDL_SetGPUScissor(render_pass, &temp);
 								}
 								else {
 									auto temp = SDL_Rect{
-										.x = 0,
-										.y = 0,
+										.x = viewport_origin.x,
+										.y = viewport_origin.y,
 										.w = viewport_size.x,
 										.h = viewport_size.y,
 									};
@@ -1120,9 +1376,10 @@ RenderModule::RenderModule(flecs::world& world) {
 						SDL_PopGPUDebugGroup(cmd);
 					}
 
-					SDL_EndGPURenderPass(render_pass);
 					SDL_PopGPUDebugGroup(cmd);
 				}
+
+				end_render_pass();
 			}
 		});
 
@@ -1163,4 +1420,34 @@ RenderModule::RenderModule(flecs::world& world) {
 	// global light buffers: filled by the lights system, read by the mesh fragment shader
 	create_global_buffer<PhongPointLight>(world, world.id<PhongPointLight>(), gpu, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ);
 	create_global_buffer<PhongSpotLight>(world, world.id<PhongSpotLight>(), gpu, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ);
+	create_global_buffer<ShadowViewData>(world, world.id<ShadowViewData>(), gpu, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ);
+
+	// shadow atlas: always exists, so the mesh shader's atlas slot is never empty
+	{
+		ShadowAtlas atlas;
+
+		const auto atlas_create_info = SDL_GPUTextureCreateInfo{
+			.type   = SDL_GPU_TEXTURETYPE_2D,
+			.format = SHADOW_DEPTH_FORMAT,
+			.usage  = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
+			.width  = atlas.size,
+			.height = atlas.size,
+			.layer_count_or_depth = 1,
+			.num_levels = 1,
+		};
+
+		atlas.texture = SDL_CreateGPUTexture(gpu, &atlas_create_info);
+
+		if (!atlas.texture) {
+			spdlog::error("[render]: shadow atlas creation failed: {}", SDL_GetError());
+		}
+
+		// pop_back hands out the lowest tile first
+		for (auto tile = atlas.tile_count(); tile > 0; --tile) {
+			atlas.free_tiles.push_back(tile - 1);
+		}
+
+		world.set<GlobalRenderTexture, ShadowAtlasMap>({ .texture = atlas.texture });
+		world.set<ShadowAtlas>(std::move(atlas));
+	}
 }

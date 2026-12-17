@@ -112,6 +112,9 @@ add_library(${PROJECT_NAME} STATIC
 	src/ecsModule/editor_module/components.h
 	src/ecsModule/editor_module/module.h
 	src/ecsModule/editor_module/module.cpp
+	src/ecsModule/cubemap_module/components.h
+	src/ecsModule/cubemap_module/module.h
+	src/ecsModule/cubemap_module/module.cpp
 	src/ecsModule/default_modules.h
 	src/ecsModule/default_modules.cpp
 	#src/ecsModule/tweenModule/module.h

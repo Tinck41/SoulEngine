@@ -139,7 +139,7 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 					.target_info = {
 						.color_target_descriptions = nullptr,
 						.num_color_targets = 0,
-						.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D16_UNORM,
+						.depth_stencil_format = SHADOW_DEPTH_FORMAT,
 						.has_depth_stencil_target = true,
 					},
 				};
@@ -168,15 +168,17 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 				.vert_storage = {
 					{ .type_id = world.id<Mesh3dInstance>() },
 				},
-				.frag_storage = { // order = t3, t4, t5 in mesh3d_pull.frag.hlsl
+				.frag_storage = { // order = t4..t7 in mesh3d_pull.frag.hlsl (after the 4 sampled textures)
 					{ .type_id = world.id<Mesh3dMaterail>() },
 					{ .type_id = world.id<PhongPointLight>(), .source = RenderBufferSlot::Source::Global },
 					{ .type_id = world.id<PhongSpotLight>(),  .source = RenderBufferSlot::Source::Global },
+					{ .type_id = world.id<ShadowViewData>(), .source = RenderBufferSlot::Source::Global },
 				},
-				.frag_textures = {
+				.frag_textures = { // order = t0..t3 / s0..s3 in mesh3d_pull.frag.hlsl
 					{ .local_index = 0 },
 					{ .local_index = 1 },
 					{ .global_id = world.id<ShadowMap>(), .source = RenderTextureSlot::Source::Global },
+					{ .global_id = world.id<ShadowAtlasMap>(), .source = RenderTextureSlot::Source::Global },
 				},
 				.vertex_buffers = {
 					{ .type_id = world.id<Vertex3d>(), .source = RenderBufferSlot::Source::Global },
@@ -263,6 +265,18 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 				main_layout.frag_textures[0].sampler = diffuse_map_smp;
 				main_layout.frag_textures[1].sampler = specular_map_smp;
 				main_layout.frag_textures[2].sampler = shadow_map_smp;
+
+				// shadow atlas: nearest + clamp, PCF is done by hand inside the view tile
+				SDL_GPUSamplerCreateInfo point_shadow_sampler_info{
+					.min_filter = SDL_GPU_FILTER_NEAREST,
+					.mag_filter = SDL_GPU_FILTER_NEAREST,
+					.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST,
+					.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+					.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+					.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+				};
+
+				main_layout.frag_textures[3].sampler = SDL_CreateGPUSampler(device.gpu, &point_shadow_sampler_info);
 
 				main_pipeline_entity.set<RenderPipeline>({
 					.pipeline = pipeline,

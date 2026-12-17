@@ -287,5 +287,6 @@ DefaultModules::DefaultModules(flecs::world& world) {
 	world.import<UiModule>();
 	world.import<UiRenderModule>();
 	world.import<Mesh3dModule>();
+	world.import<CubemapModule>();
 	//world.import<DebugModule>();
 }

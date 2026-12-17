@@ -7,9 +7,12 @@
 #include "SDL3/SDL.h"
 #include "rect.h"
 
+#include <array>
+#include <cassert>
+#include <cstdint>
 #include <memory>
 #include <typeindex>
-#include <cassert>
+#include <vector>
 
 namespace se {
 	struct RenderStats {
@@ -91,15 +94,19 @@ namespace se {
 	// 1x1 white texture: fallback for empty texture slots and the default sprite texture.
 	struct WhiteTexture {};
 
+	// Empty rect (zero size): the render loop keeps the full target as the viewport.
 	struct Viewport {
-		RectF rect;
+		RectF rect{}; // value-init: Flecs does not value-initialize components and glm would leave garbage
 
 		float min_depth = 0.f;
 		float max_depth = 1.f;
 	};
 
+	// Views of one pass that share their targets (target_texture, depth_texture, layer) are drawn in
+	// one render pass, each with its own viewport: the first of them applies its load ops, so e.g.
+	// all shadow atlas tiles are cleared once. Views are drawn in (order, targets, id) order.
 	struct RenderView {
-		glm::mat4 view_proj;
+		glm::mat4 view_proj{ 1.f };
 
 		Viewport viewport;
 
@@ -112,6 +119,7 @@ namespace se {
 		SDL_GPUStoreOp depth_store_op = SDL_GPU_STOREOP_DONT_CARE;
 
 		int32_t order = 0;
+		uint8_t layer = 0; // layer of an array or cube target
 	};
 
 	struct ViewOf {};
@@ -133,6 +141,10 @@ namespace se {
 		float linear;
 		float constant;
 		float quadratic;
+
+		// shadow cube projection range (used only with CastShadows)
+		float shadow_near = 0.1f;
+		float shadow_far  = 25.f;
 	};
 
 	struct SpotLight {
@@ -142,13 +154,69 @@ namespace se {
 		Color diffuse;
 		Color specular;
 
-		float cut_off_angle;
-		float outer_cut_off_angle;
+		float cut_off_angle;       // degrees
+		float outer_cut_off_angle; // degrees
 
 		float linear;
 		float constant;
 		float quadratic;
+
+		// shadow projection range (used only with CastShadows)
+		float shadow_near = 0.1f;
+		float shadow_far  = 25.f;
 	};
+
+	// Depth format of all shadow maps: the mesh shadow pipeline is shared by every shadow view.
+	inline constexpr SDL_GPUTextureFormat SHADOW_DEPTH_FORMAT = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+
+	// The light casts shadows. Point and spot lights take tiles of the ShadowAtlas (6 for a point
+	// light, one per cube face; 1 for a spot light) and get one child shadow view (ShadowFace) per tile.
+	struct CastShadows {};
+
+	// Child shadow view of a point or spot light: renders into one atlas tile.
+	struct ShadowFace {
+		uint8_t face = 0; // point light: +X, -X, +Y, -Y, +Z, -Z; spot light: 0
+	};
+
+	// Atlas tiles of a shadow casting light (set on the light), one per ShadowFace.
+	struct ShadowAllocation {
+		std::array<uint32_t, 6> tiles{};
+		uint8_t count = 0;
+	};
+
+	// Shadow atlas of point and spot lights: one 2D depth texture split into square tiles.
+	// Every shadow view renders into its tile with a viewport and is sampled by reprojecting with
+	// the same view_proj (point lights pick the face by the major axis), so cube face orientation
+	// conventions never matter. Registered in GlobalRenderTexture under ShadowAtlasMap.
+	struct ShadowAtlas {
+		SDL_GPUTexture* texture = nullptr;
+
+		uint32_t size      = 4096;
+		uint32_t tile_size = 512;
+
+		std::vector<uint32_t> free_tiles;
+
+		uint32_t tiles_per_row() const { return size / tile_size; }
+		uint32_t tile_count() const { return tiles_per_row() * tiles_per_row(); }
+
+		RectF tile_rect(uint32_t tile) const {
+			const auto x = static_cast<float>((tile % tiles_per_row()) * tile_size);
+			const auto y = static_cast<float>((tile / tiles_per_row()) * tile_size);
+
+			return RectF::from_xy_wh(x, y, static_cast<float>(tile_size), static_cast<float>(tile_size));
+		}
+
+		// tile rect in atlas uv: xy origin, zw size
+		glm::vec4 uv_rect(uint32_t tile) const {
+			const auto rect = tile_rect(tile);
+			const auto inv  = 1.f / static_cast<float>(size);
+
+			return { rect.min.x * inv, rect.min.y * inv, rect.get_width() * inv, rect.get_height() * inv };
+		}
+	};
+
+	// Tag of the shadow atlas texture in the GlobalRenderTexture registry.
+	struct ShadowAtlasMap {};
 
 	struct Skybox {};
 	struct Opaque3d {};
