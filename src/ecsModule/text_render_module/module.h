@@ -41,10 +41,11 @@ namespace se {
 	};
 
 	struct RenderBufferLayout;
+	struct RenderPipelineDesc;
 
-	// Text pipeline (text.vert + text_sdf.frag) built for the given layout. Used by 2D text and UI text:
-	// the shaders are the same, the layouts differ only in their uniforms.
-	SDL_GPUGraphicsPipeline* create_text_pipeline(flecs::world& world, const RenderBufferLayout& layout);
+	// Text pipeline description (text.vert + text_sdf.frag) for the given layout. Used by 2D text and
+	// UI text: the shaders are the same, the layouts differ only in their uniforms.
+	RenderPipelineDesc create_text_pipeline(flecs::world& world, const RenderBufferLayout& layout, flecs::entity_t layout_entity);
 
 	// Linear clamp sampler for text atlases.
 	SDL_GPUSampler* create_text_sampler(SDL_GPUDevice* gpu);

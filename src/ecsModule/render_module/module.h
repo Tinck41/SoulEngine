@@ -3,6 +3,7 @@
 #include "ecsModule/render_module/light_uniform.h"
 #include "ecsModule/render_module/material.h"
 #include "ecsModule/render_module/render_phase.h"
+#include "ecsModule/render_module/render_target_format.h"
 #include "flecs.h"
 #include "SDL3/SDL.h"
 #include "rect.h"
@@ -95,6 +96,12 @@ namespace se {
 	// 1x1 white texture: fallback for empty texture slots and the default sprite texture.
 	struct WhiteTexture {};
 
+	struct RenderTargetTexture {};
+
+	struct ExtractedRenderTarget {
+
+	};
+
 	// Empty rect (zero size): the render loop keeps the full target as the viewport.
 	struct Viewport {
 		RectF rect{}; // value-init: Flecs does not value-initialize components and glm would leave garbage
@@ -121,6 +128,9 @@ namespace se {
 
 		int32_t order = 0;
 		uint8_t layer = 0; // layer of an array or cube target
+
+		// formats of target_texture / depth_texture: selects the pipeline variant from RenderPipelineCache
+		RenderTargetFormat format;
 	};
 
 	struct ViewOf {};
@@ -255,6 +265,21 @@ namespace se {
 
 	struct ShadowPass {};
 	struct MainPass {};
+	struct ToneMappingPass {};
+
+	struct ToneMappingRenderer {
+		flecs::entity_t shader_entity;
+	};
+
+	struct HDR {
+		bool enabled = true;
+		float exposure;
+	};
+
+	struct HdrUniform {
+		bool enabled = true;
+		float exposure;
+	};
 
 	struct RenderPasses { 
 		std::vector<flecs::entity> order;

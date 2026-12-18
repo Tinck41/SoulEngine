@@ -1,5 +1,6 @@
 #include "module.h"
 
+#include "ecsModule/mesh3d_module/components.h"
 #include "render_data_extractor.h"
 #include "debug/profiler.h"
 #include "ecsModule/cameraModule/module.h"
@@ -8,6 +9,7 @@
 #include "ecsModule/render_module/light_uniform.h"
 #include "ecsModule/transformModule/module.h"
 #include "ecsModule/windowModule/components.h"
+#include "ecsModule/windowModule/module.h"
 #include "ext/matrix_clip_space.hpp"
 #include "ext/matrix_transform.hpp"
 #include "render_phase.h"
@@ -21,6 +23,7 @@
 #include <cmath>
 #include <cstdint>
 #include <format>
+#include <unordered_set>
 
 using namespace se;
 
@@ -56,6 +59,112 @@ LayoutBuffers make_layout_buffers(flecs::world& world, const RenderBufferLayout&
 	}
 
 	return result;
+}
+
+RenderPipelineDesc se::make_pipeline_desc(SDL_GPUDevice* device, const SDL_GPUGraphicsPipelineCreateInfo& info, flecs::entity_t layout_entity) {
+	RenderPipelineDesc desc;
+
+	desc.device          = device;
+	desc.vertex_shader   = info.vertex_shader;
+	desc.fragment_shader = info.fragment_shader;
+
+	const auto& input = info.vertex_input_state;
+
+	if (input.vertex_buffer_descriptions) {
+		desc.vertex_buffers.assign(input.vertex_buffer_descriptions, input.vertex_buffer_descriptions + input.num_vertex_buffers);
+	}
+
+	if (input.vertex_attributes) {
+		desc.vertex_attributes.assign(input.vertex_attributes, input.vertex_attributes + input.num_vertex_attributes);
+	}
+
+	desc.primitive_type      = info.primitive_type;
+	desc.rasterizer_state    = info.rasterizer_state;
+	desc.depth_stencil_state = info.depth_stencil_state;
+
+	if (info.target_info.num_color_targets > 0 && info.target_info.color_target_descriptions) {
+		desc.blend_state = info.target_info.color_target_descriptions[0].blend_state;
+	}
+
+	desc.layout_entity = layout_entity;
+
+	return desc;
+}
+
+SDL_GPUGraphicsPipeline* RenderPipelineCache::get(flecs::entity_t desc_entity, const RenderPipelineDesc& desc, const RenderTargetFormat& target) {
+	const Key key{
+		.desc   = desc_entity,
+		.target = target
+	};
+
+	if (const auto found = pipelines.find(key); found != pipelines.end()) {
+		return found->second;
+	}
+
+	const SDL_GPUColorTargetDescription color_target{
+		.format      = target.color,
+		.blend_state = desc.blend_state,
+	};
+
+	const SDL_GPUGraphicsPipelineCreateInfo info{
+		.vertex_shader   = desc.vertex_shader,
+		.fragment_shader = desc.fragment_shader,
+		.vertex_input_state = {
+			.vertex_buffer_descriptions = desc.vertex_buffers.data(),
+			.num_vertex_buffers         = static_cast<Uint32>(desc.vertex_buffers.size()),
+			.vertex_attributes          = desc.vertex_attributes.data(),
+			.num_vertex_attributes      = static_cast<Uint32>(desc.vertex_attributes.size()),
+		},
+		.primitive_type    = desc.primitive_type,
+		.rasterizer_state  = desc.rasterizer_state,
+		.multisample_state = { .sample_count = target.samples },
+		// no depth target: no depth test either, whatever the description asks for
+		.depth_stencil_state = target.has_depth() ? desc.depth_stencil_state : SDL_GPUDepthStencilState{},
+		.target_info = {
+			.color_target_descriptions = target.has_color() ? &color_target : nullptr,
+			.num_color_targets         = target.has_color() ? 1u : 0u,
+			.depth_stencil_format      = target.depth,
+			.has_depth_stencil_target  = target.has_depth(),
+		},
+	};
+
+	auto* pipeline = SDL_CreateGPUGraphicsPipeline(device, &info);
+
+	if (!pipeline) {
+		spdlog::error("[render]: pipeline creation failed (desc {}, color {}, depth {}): {}",
+			desc_entity, static_cast<int>(target.color), static_cast<int>(target.depth), SDL_GetError());
+	}
+
+	pipelines.emplace(key, pipeline);
+
+	return pipeline;
+}
+
+void RenderPipelineCache::invalidate(flecs::entity_t desc_entity) {
+	std::erase_if(pipelines, [&](const auto& entry) {
+		if (entry.first.desc != desc_entity) {
+			return false;
+		}
+
+		// SDL defers the release until the GPU is done with the pipeline
+		if (device && entry.second) {
+			SDL_ReleaseGPUGraphicsPipeline(device, entry.second);
+		}
+
+		return true;
+	});
+}
+
+RenderPipelineCache::~RenderPipelineCache() {
+	if (!device) {
+		return;
+	}
+
+	for (const auto& [_, pipeline] : pipelines) {
+		if (pipeline) {
+			SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
+		}
+	}
 }
 
 // Projection of one shadow view and the world size of one shadow texel at unit distance from the
@@ -142,6 +251,7 @@ void create_shadow_views(flecs::entity light, std::uint8_t count) {
 				.depth_texture  = atlas.texture,
 				.load_op        = SDL_GPU_LOADOP_CLEAR,
 				.depth_store_op = SDL_GPU_STOREOP_STORE,
+				.format         = { .depth = SHADOW_DEPTH_FORMAT },
 			})
 			.add<ViewOf, ShadowPass>();
 	}
@@ -151,6 +261,7 @@ RenderModule::RenderModule(flecs::world& world) {
 	world.module<RenderModule>();
 
 	world.import<CameraModule>();
+	world.import<WindowModule>();
 
 	// ---- Components ----
 
@@ -211,8 +322,10 @@ RenderModule::RenderModule(flecs::world& world) {
 		.member(&PhongMaterial::normal_map_path, "normal_map_path")
 		.add(flecs::OnInstantiate, flecs::Inherit);
 
-	world.component<RenderPipeline>()
+	world.component<RenderPipelineDesc>()
 		.add(flecs::OnInstantiate, flecs::Inherit);
+	world.component<RenderPipelineCache>()
+		.add(flecs::Singleton);
 	world.component<RenderDevice>();
 	world.component<RenderStats>()
 		.add(flecs::Singleton);
@@ -229,11 +342,17 @@ RenderModule::RenderModule(flecs::world& world) {
 	world.component<Transparent2d>().set<PhaseSort>({ PhaseSort::Mode::BackToFront });
 	world.component<TransparentUi>().set<PhaseSort>({ PhaseSort::Mode::Ascending });
 
+	world.component<HDR>()
+		.member(&HDR::enabled, "enabled")
+		.member(&HDR::exposure, "exposure");
 	world.component<RenderPass>();
-	world.component<MainPass>()
-		.add(flecs::With, world.component<RenderPass>());
 	world.component<ShadowPass>()
 		.add(flecs::With, world.component<RenderPass>());
+	world.component<MainPass>()
+		.add(flecs::With, world.component<RenderPass>());
+	world.component<ToneMappingPass>()
+		.add(flecs::With, world.component<RenderPass>())
+		.add(flecs::With, world.component<HDR>());
 
 	world.component<RenderCandidates>();
 	world.component<GlobalRenderBuffer>();
@@ -254,23 +373,16 @@ RenderModule::RenderModule(flecs::world& world) {
 
 	// ---- Observers ----
 
-	world.observer<RenderDevice>()
-		.event(flecs::OnSet)
-		.each([&world](RenderDevice& render_device) {
-			world.each([&render_device](Window& window) {
-				assert(SDL_ClaimWindowForGPUDevice(render_device.gpu, window.handle) && SDL_GetError());
+	world.observer<Window, RenderDevice>()
+		.term_at(1).src<RenderDevice>()
+		.event(flecs::OnRemove)
+		.each([&world](Window& window, RenderDevice& render_device) {
+			if (!window.handle) {
+				return;
+			}
 
-				SDL_GPUPresentMode presentMode = SDL_GPU_PRESENTMODE_MAILBOX;
-				// TODO
-				//if (SDL_WindowSupportsGPUPresentMode(render_device.gpu, window.handle, SDL_GPU_PRESENTMODE_IMMEDIATE)) {
-				//	presentMode = SDL_GPU_PRESENTMODE_IMMEDIATE;
-				//}
-				//else if (SDL_WindowSupportsGPUPresentMode(render_device.gpu, window.handle, SDL_GPU_PRESENTMODE_MAILBOX)) {
-				//	presentMode = SDL_GPU_PRESENTMODE_MAILBOX;
-				//}
-
-				SDL_SetGPUSwapchainParameters(render_device.gpu, window.handle, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, presentMode);
-			});
+			SDL_ReleaseWindowFromGPUDevice(render_device.gpu, window.handle);
+			SDL_DestroyWindow(window.handle);
 		});
 
 	world.observer<Camera>()
@@ -279,6 +391,79 @@ RenderModule::RenderModule(flecs::world& world) {
 		.each([](flecs::entity entity, Camera& camera) {
 			entity.add<RenderView>();
 			entity.add<ViewOf, MainPass>();
+		});
+
+	world.observer<Camera3d, Window, RenderDevice>()
+		.with<RenderTarget>("$target")
+		.term_at(1).src("$target")
+		.term_at(2).src<RenderDevice>()
+		.event(flecs::OnAdd)
+		.each([](Camera3d& camera, Window& window, RenderDevice& device) {
+			auto depth_texture_create_info = SDL_GPUTextureCreateInfo{
+				.format = SDL_GPU_TEXTUREFORMAT_D16_UNORM,
+				.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET,
+				.width = static_cast<Uint32>(window.width),
+				.height = static_cast<Uint32>(window.height),
+				.layer_count_or_depth = 1,
+				.num_levels = 1,
+			};
+
+			camera.depth_texture = SDL_CreateGPUTexture(device.gpu, &depth_texture_create_info);
+			camera.depth_format = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+		});
+
+	world.observer<Camera, Camera3d, RenderDevice>()
+		.term_at(2).src<RenderDevice>()
+		.event<WindowResize>()
+		.each([](flecs::iter& it, size_t i, Camera&, Camera3d& camera, RenderDevice& device) {
+			const auto eventData = it.param<WindowResize>();
+
+			if (camera.depth_texture) {
+				SDL_ReleaseGPUTexture(device.gpu, camera.depth_texture);
+			}
+
+			auto depth_texture_create_info = SDL_GPUTextureCreateInfo{
+				.format = SDL_GPU_TEXTUREFORMAT_D16_UNORM,
+				.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET,
+				.width = static_cast<Uint32>(eventData->width),
+				.height = static_cast<Uint32>(eventData->height),
+				.layer_count_or_depth = 1,
+				.num_levels = 1,
+			};
+
+			camera.depth_texture = SDL_CreateGPUTexture(device.gpu, &depth_texture_create_info);
+			camera.depth_format = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+		});
+
+	world.observer<Camera, HDR, RenderDevice>()
+		.term_at(2).src<RenderDevice>()
+		.event(flecs::OnAdd)
+		.each([](flecs::entity entity, Camera& camera, HDR& hdr, RenderDevice& device) {
+			auto depth_texture_create_info = SDL_GPUTextureCreateInfo{
+				.format = SHADOW_DEPTH_FORMAT,
+				.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
+				.width = static_cast<Uint32>(1024),
+				.height = static_cast<Uint32>(1024),
+				.layer_count_or_depth = 1,
+				.num_levels = 1,
+			};
+
+			//view.depth_texture = SDL_CreateGPUTexture(device.gpu, &depth_texture_create_info);
+			entity.world().entity(entity, "hdr_veiw")
+				.set<RenderView>({
+
+				})
+				.add<ViewOf, ToneMappingPass>();
+		});
+
+	// A pipeline description changed or was removed: its cached pipelines are stale.
+	world.observer<const RenderPipelineDesc>()
+		.event(flecs::OnSet)
+		.event(flecs::OnRemove)
+		.each([](flecs::entity entity, const RenderPipelineDesc&) {
+			if (auto* cache = entity.world().try_get_mut<RenderPipelineCache>()) {
+				cache->invalidate(entity.id());
+			}
 		});
 
 	// Shadow casting lights take atlas tiles and get child shadow views: 6 for a point light
@@ -347,6 +532,7 @@ RenderModule::RenderModule(flecs::world& world) {
 			};
 
 			view.depth_texture = SDL_CreateGPUTexture(device.gpu, &depth_texture_create_info);
+			view.format        = { .depth = SHADOW_DEPTH_FORMAT };
 
 			// single directional light: the most recently created one takes the ShadowMap slot
 			entity.world().set<GlobalRenderTexture, ShadowMap>({ view.depth_texture });
@@ -377,6 +563,121 @@ RenderModule::RenderModule(flecs::world& world) {
 
 			view.depth_texture = nullptr;
 		});
+
+	world.observer<ToneMappingPass, RenderDevice>()
+		.term_at(1).src<RenderDevice>()
+		.event(flecs::OnAdd)
+		.each([](flecs::entity entity, ToneMappingPass, RenderDevice& device) {
+			auto world = entity.world();
+
+			auto shader_entity = world.entity("tone_mapping_shader");
+			auto pipeline_entity = world.entity(shader_entity, "tone_mapping_pipeline");
+			auto layout_entity = world.entity(pipeline_entity, "tone_mapping_layout");
+			auto view_entity = world.entity(entity, "tone_mapping_view")
+				.set<RenderView>({
+					.load_op = SDL_GPU_LOADOP_LOAD,
+				})
+				.add<ViewOf, ToneMappingPass>();
+
+			auto layout = RenderBufferLayout{
+				.frag_uniforms = {
+					{ .type_id = world.id<ViewUniform>(), .source = RenderUniformSlot::Source::View },
+				},
+				.frag_textures = {
+					{ .global_id = world.id<RenderTargetTexture>(), .source = RenderTextureSlot::Source::Global },
+				},
+			}.items_from<ExtractedRenderTarget>();
+
+			auto vert_shader = load_vertex_shader(device.gpu, "assets/shaders/out/hdr.vert.msl", layout);
+			auto frag_shader = load_fragment_shader(device.gpu, "assets/shaders/out/hdr.frag.msl", layout);
+
+			SDL_GPUColorTargetDescription color_target_description{
+			};
+
+			std::array<SDL_GPUVertexAttribute, 2> vertex_attrs{
+				SDL_GPUVertexAttribute{
+					.location = 0,
+					.format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,
+					.offset = offsetof(Vertex3d, position),
+				},
+				SDL_GPUVertexAttribute{
+					.location = 1,
+					.format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2,
+					.offset = offsetof(Vertex3d, uv),
+				}
+			};
+
+			SDL_GPUVertexBufferDescription vertex_buffer_description{
+				.slot = 0,
+				.pitch = sizeof(Vertex3d),
+				.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX,
+			};
+
+			SDL_GPUGraphicsPipelineCreateInfo pipeline_create_info{
+				.vertex_shader = vert_shader,
+				.fragment_shader = frag_shader,
+				.vertex_input_state = {
+					.vertex_buffer_descriptions = &vertex_buffer_description,
+					.num_vertex_buffers = 1,
+					.vertex_attributes = vertex_attrs.data(),
+					.num_vertex_attributes = vertex_attrs.size(),
+				},
+				.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
+				.rasterizer_state = {
+					.cull_mode = SDL_GPU_CULLMODE_BACK,
+				},
+				// formats come from the view: RenderPipelineCache creates the pipeline per target format
+				.target_info = {
+					.color_target_descriptions = &color_target_description,
+					.num_color_targets = 1,
+				},
+			};
+
+			SDL_GPUSamplerCreateInfo sampler_info{};
+
+			auto sampler  = SDL_CreateGPUSampler(device.gpu, &sampler_info);
+
+			layout.frag_textures[0].sampler = sampler;
+
+			layout_entity.set(layout);
+
+			pipeline_entity.set(make_pipeline_desc(device.gpu, pipeline_create_info, layout_entity));
+
+			shader_entity.set<PassPipeline, ToneMappingPass>({
+				.pipeline = pipeline_entity,
+				.phase = world.id<Opaque2d>(),
+			});
+
+			world.set<ToneMappingRenderer>({
+				.shader_entity = shader_entity,
+			});
+		});
+
+	world.system<Window, RenderDevice>()
+		.with<FreshWindow>()
+		.term_at(1).src<RenderDevice>()
+		.kind(Phases::Update)
+		.each([](flecs::entity entity, Window& window, RenderDevice& render_device) {
+			if (!SDL_ClaimWindowForGPUDevice(render_device.gpu, window.handle)) {
+				spdlog::error("[render]: failed to claim window for the GPU device: {}", SDL_GetError());
+			}
+
+			SDL_GPUPresentMode presentMode = SDL_GPU_PRESENTMODE_VSYNC;
+			// TODO
+			//if (SDL_WindowSupportsGPUPresentMode(render_device.gpu, window.handle, SDL_GPU_PRESENTMODE_IMMEDIATE)) {
+			//	presentMode = SDL_GPU_PRESENTMODE_IMMEDIATE;
+			//}
+			//else if (SDL_WindowSupportsGPUPresentMode(render_device.gpu, window.handle, SDL_GPU_PRESENTMODE_MAILBOX)) {
+			//	presentMode = SDL_GPU_PRESENTMODE_MAILBOX;
+			//}
+
+			if (!SDL_SetGPUSwapchainParameters(render_device.gpu, window.handle, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, presentMode)) {
+				spdlog::error("[render]: failed to set swapchain params: {}", SDL_GetError());
+			}
+
+			entity.remove<FreshWindow>();
+		});
+
 
 	// ---- Phases::PostUpdate ----
 
@@ -569,11 +870,11 @@ RenderModule::RenderModule(flecs::world& world) {
 				});
 
 				if (variant.pass_pipeline) {
-					const auto* pipeline = world.entity(variant.pass_pipeline->pipeline).try_get<RenderPipeline>();
+					const auto* pipeline = world.entity(variant.pass_pipeline->pipeline).try_get<RenderPipelineDesc>();
 
 					if (!pipeline) {
-						// the variant points to an entity without RenderPipeline: the shader does not draw in this pass
-						spdlog::error("[render]: shader {} variant for pass {}: pipeline {} has no RenderPipeline",
+						// the variant points to an entity without RenderPipelineDesc: the shader does not draw in this pass
+						spdlog::error("[render]: shader {} variant for pass {}: pipeline {} has no RenderPipelineDesc",
 							world.entity(shader_id).path().c_str(), pass.path().c_str(), world.entity(variant.pass_pipeline->pipeline).path().c_str());
 
 						variant.pass_pipeline = nullptr;
@@ -868,9 +1169,13 @@ RenderModule::RenderModule(flecs::world& world) {
 			}
 		});
 
-	world.system<Window, RenderFrameState>()
+	world.system<Window, RenderFrameState, const RenderDevice>()
+		.without<FreshWindow>()
+		.term_at(2).src<RenderDevice>()
 		.kind(Phases::Clear)
-		.each([](Window& window, RenderFrameState& state) {
+		.each([](Window& window, RenderFrameState& state, const RenderDevice& device) {
+			window.swapchain_format = SDL_GetGPUSwapchainTextureFormat(device.gpu, window.handle);
+
 			const auto flags = SDL_GetWindowFlags(window.handle);
 
 			//if ((flags & SDL_WINDOW_HIDDEN) || (flags & SDL_WINDOW_MINIMIZED) || (flags & SDL_WINDOW_OCCLUDED)) {
@@ -941,6 +1246,7 @@ RenderModule::RenderModule(flecs::world& world) {
 	//   otherwise: screen ortho projection * translation by the camera position.
 	// View2dUniform: screen ortho projection * translation by the camera position, for every camera.
 	world.system<Camera, RenderTexture, RenderView, View2dUniform, const Camera3d*, const GlobalTransform*>()
+		.without<HDR>()
 		.kind(Phases::Render)
 		.each([](Camera& camera, RenderTexture& render_texture, RenderView& view, View2dUniform& view_2d, const Camera3d* camera3d, const GlobalTransform* transform) {
 			view.load_op = SDL_GPU_LOADOP_CLEAR;
@@ -962,12 +1268,40 @@ RenderModule::RenderModule(flecs::world& world) {
 				.rect = camera.viewport,
 			};
 			view.target_texture = render_texture.texture;
+			view.format.color   = render_texture.format;
+		});
+
+	world.system<Camera, RenderTexture, RenderView, View2dUniform, const Camera3d*, const GlobalTransform*>()
+		.with<HDR>()
+		.kind(Phases::Render)
+		.each([](Camera& camera, RenderTexture& render_texture, RenderView& view, View2dUniform& view_2d, const Camera3d* camera3d, const GlobalTransform* transform) {
+			view.load_op = SDL_GPU_LOADOP_CLEAR;
+
+			const auto position = transform ? transform->translation : glm::vec3(0.f);
+
+			view_2d.view_proj = camera.projection * glm::translate(glm::mat4(1.f), -position);
+
+			if (camera3d) {
+				const auto size   = camera.viewport.get_size();
+				const auto aspect = size.y > 0.f ? size.x / size.y : 1.f;
+
+				view.view_proj = glm::perspectiveZO(glm::radians(camera.fov), aspect, camera.near_plane, camera.far_plane) * camera.view;
+			}
+			else {
+				view.view_proj = view_2d.view_proj;
+			}
+			view.viewport = {
+				.rect = camera.viewport,
+			};
+			view.target_texture = render_texture.texture;
+			view.format.color   = render_texture.format;
 		});
 
 	world.system<Camera3d, RenderView>()
 		.kind(Phases::Render)
 		.each([](Camera3d& camera, RenderView& view) {
 			view.depth_texture = camera.depth_texture;
+			view.format.depth  = camera.depth_texture ? camera.depth_format : SDL_GPU_TEXTUREFORMAT_INVALID;
 		});
 
 	// ViewUniform on every view: the View source for layout uniform slots.
@@ -999,6 +1333,7 @@ RenderModule::RenderModule(flecs::world& world) {
 			const auto* white = world.try_get<GlobalRenderTexture>(world.id<WhiteTexture>());
 			auto* white_texture = white ? white->texture : nullptr;
 			const auto& frame_state = world.get<RenderFrameState>();
+			auto& pipeline_cache = world.get_mut<RenderPipelineCache>();
 
 			auto* cmd = frame_state.command_buffer;
 
@@ -1052,6 +1387,17 @@ RenderModule::RenderModule(flecs::world& world) {
 					}
 
 					if (!view->target_texture && !view->depth_texture) {
+						continue;
+					}
+
+					// pipelines are created for view->format: it must describe the textures actually bound
+					if ((view->target_texture != nullptr) != view->format.has_color() || (view->depth_texture != nullptr) != view->format.has_depth()) {
+						static std::unordered_set<flecs::entity_t> reported;
+
+						if (reported.insert(view_entity.id()).second) {
+							spdlog::error("[render]: view {} skipped: RenderView::format does not match its target textures", view_entity.path().c_str());
+						}
+
 						continue;
 					}
 
@@ -1250,8 +1596,11 @@ RenderModule::RenderModule(flecs::world& world) {
 								pipeline_ready = false;
 								layout = nullptr;
 
-								const auto* pipeline = world.entity(item.pipeline_entity).try_get<RenderPipeline>();
+								const auto* pipeline = world.entity(item.pipeline_entity).try_get<RenderPipelineDesc>();
 								const auto* next_layout = pipeline ? world.entity(pipeline->layout_entity).try_get<RenderBufferLayout>() : nullptr;
+
+								// the SDL pipeline for this view's target formats (created on first use)
+								SDL_GPUGraphicsPipeline* gpu_pipeline = pipeline ? pipeline_cache.get(item.pipeline_entity, *pipeline, view->format) : nullptr;
 
 								const LayoutBuffers* layout_buffers = nullptr;
 
@@ -1263,13 +1612,13 @@ RenderModule::RenderModule(flecs::world& world) {
 									}
 								}
 
-								if (!pipeline || !next_layout || !layout_buffers) {
+								if (!gpu_pipeline || !next_layout || !layout_buffers) {
 									continue;
 								}
 
 								layout = next_layout;
 
-								SDL_BindGPUGraphicsPipeline(render_pass, pipeline->pipeline);
+								SDL_BindGPUGraphicsPipeline(render_pass, gpu_pipeline);
 
 								// geometry: dynamic (slot 0) + layout vertex buffers by slot + indices
 								std::array<SDL_GPUBufferBinding, 8> vertex_bindings{};
@@ -1407,6 +1756,13 @@ RenderModule::RenderModule(flecs::world& world) {
 	assert(gpu && SDL_GetError());
 
 	world.set<RenderDevice>({ gpu });
+
+	{
+		RenderPipelineCache pipeline_cache;
+		pipeline_cache.device = gpu;
+
+		world.set(std::move(pipeline_cache));
+	}
 	world.add<RenderStats>();
 	world.add<RenderFrameState>();
 	world.add<RenderCandidates>();
@@ -1453,4 +1809,6 @@ RenderModule::RenderModule(flecs::world& world) {
 		world.set<GlobalRenderTexture, ShadowAtlasMap>({ .texture = atlas.texture });
 		world.set<ShadowAtlas>(std::move(atlas));
 	}
+
+	world.add<GlobalRenderTexture, RenderTargetTexture>();
 }

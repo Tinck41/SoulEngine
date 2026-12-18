@@ -50,7 +50,6 @@ CubemapModule::CubemapModule(flecs::world& world) {
 			auto frag_shader = load_fragment_shader(device.gpu, "assets/shaders/out/skybox.frag.msl", layout);
 
 			SDL_GPUColorTargetDescription color_target_description{
-				.format = SDL_GetGPUSwapchainTextureFormat(device.gpu, world.get<WindowModule>().main_window),
 				.blend_state = {
 					.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA,
 					.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
@@ -71,28 +70,19 @@ CubemapModule::CubemapModule(flecs::world& world) {
 					.enable_depth_test = true,
 					.enable_depth_write = false,
 				},
+				// formats come from the view: RenderPipelineCache creates the pipeline per target format
 				.target_info = {
 					.color_target_descriptions = &color_target_description,
 					.num_color_targets = 1,
-					.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D16_UNORM,
-					.has_depth_stencil_target = true,
 				}
 			};
-
-			auto pipeline = SDL_CreateGPUGraphicsPipeline(device.gpu, &pipeline_create_info);
-
-			SDL_ReleaseGPUShader(device.gpu, vert_shader);
-			SDL_ReleaseGPUShader(device.gpu, frag_shader);
 
 			auto shader_entity   = world.entity("skybox_shader");
 			auto pipeline_entity = world.entity(shader_entity, "skybox_pipeline");
 			auto layout_entity   = world.entity(pipeline_entity, "skybox_layout");
 
 			layout_entity.set(layout);
-			pipeline_entity.set<RenderPipeline>({
-				.pipeline = pipeline,
-				.layout_entity = layout_entity,
-			});
+			pipeline_entity.set(make_pipeline_desc(device.gpu, pipeline_create_info, layout_entity));
 			shader_entity.set<PassPipeline, MainPass>({
 				.pipeline = pipeline_entity,
 				.phase = world.id<Skybox>(),

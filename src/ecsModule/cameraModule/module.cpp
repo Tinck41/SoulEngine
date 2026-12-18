@@ -1,5 +1,7 @@
 #include "module.h"
 
+#include <cstddef>
+
 #include "ecsModule/common.h"
 //#include "ecsModule/physicsModule/module.h"
 //#include "ecsModule/renderModule/module.h"
@@ -20,36 +22,35 @@ CameraModule::CameraModule(flecs::world& world) {
 	//world.import<PhysicsModule>();
 	world.import<TransformModule>();
 	world.import<WindowModule>();
-	world.import<InputModule>();
 	//world.import<TimeModule>();
 	//world.import<RenderModule>();
 
 	world.component<RenderTexture>();
 	world.component<RenderTarget>()
-		.add(flecs::With, world.component<RenderTexture>())
 		.add(flecs::Relationship);
-
 	// NOTE: requires RenderModule::CameraCompositionPipeline
 	world.component<CameraCompositionGraph>()
 		.add(flecs::Singleton);
 
-	world.component<VisibleEntities>()
-		.member<std::unordered_set<flecs::entity_t>>("entities");
+	world.component<VisibleEntities>();
 
 	world.component<RenderLayers>()
 		.member<std::uint32_t>("mask");
 
 	world.component<Camera>()
-		.member<float>("fov")
-		.member<glm::vec3>("look_at")
-		.member<glm::vec2>("viewport")
-		.member<glm::vec2>("offset")
+		.member(&Camera::fov, "fov")
+		.member(&Camera::viewport, "viewport")
+		.member(&Camera::look_at, "look_at")
+		.member(&Camera::offset, "offset")
+		.member(&Camera::near_plane, "near_plane")
+		.member(&Camera::far_plane, "far_plane")
+		.member(&Camera::clear_color, "clear_color")
+		.add(flecs::With, world.component<RenderTexture>())
 		.add(flecs::With, world.component<RenderLayers>())
 		.add(flecs::With, world.component<VisibleEntities>())
 		.add(flecs::With, world.component<Transform>())
-		.add(flecs::With, world.component<Aabb>())
+		.add(flecs::With, world.component<Aabb>());
 //		.add(flecs::With, world.component<Velocity>())
-		.add(flecs::Exclusive);
 
 	world.component<Camera2d>()
 		.add(flecs::With, world.component<Camera>());
@@ -64,56 +65,24 @@ CameraModule::CameraModule(flecs::world& world) {
 		.member<glm::vec2>("min")
 		.member<glm::vec2>("max");
 
-	auto main_window_query = world.query_builder<Window>()
-		.with<MainWindow>()
-		.build();
-
-	world.observer<Camera>()
+	world.observer<Camera, Window>()
+		.with<RenderTarget>("$target")
+		.term_at(1).src("$target")
 		.event(flecs::OnAdd)
-		.each([main_window_query](Camera& camera) {
-			if (!std::holds_alternative<Camera::Auto>(camera.render_target)) {
-				return;
-			}
-
-			main_window_query.each([&](flecs::entity entity, Window& window) {
-				camera.projection = glm::ortho(0.f, static_cast<float>(window.width), static_cast<float>(window.height), 0.f, -1.f, 1.f);
-				camera.viewport = RectF::from_xy_wh(0.f, 0.f, window.width, window.height);
-				camera.render_target = entity;
-			});
+		.each([](Camera& camera, Window& window) {
+			camera.projection = glm::ortho(0.f, static_cast<float>(window.width), static_cast<float>(window.height), 0.f, -1.f, 1.f);
+			camera.viewport = RectF::from_xy_wh(0.f, 0.f, window.width, window.height);
 		});
 
-	world.observer<Camera>()
-		.event(flecs::OnSet)
-		.each([&world, main_window_query](Camera& camera) {
-			if (std::holds_alternative<flecs::entity_t>(camera.render_target)) {
-				auto window = world.entity(std::get<flecs::entity_t>(camera.render_target)).get<Window>();
-
-				camera.projection = glm::ortho(0.f, static_cast<float>(window.width), static_cast<float>(window.height), 0.f, -1.f, 1.f);
-				camera.viewport = RectF::from_xy_wh(0.f, 0.f, window.width, window.height);
-			}
-			else if (std::holds_alternative<std::shared_ptr<Texture>>(camera.render_target)) {
-				const auto texture = std::get<std::shared_ptr<Texture>>(camera.render_target);
-
-				camera.viewport = RectF::from_xy_size(0.f, 0.f, texture->get_size());
-			}
-			else if (std::holds_alternative<Camera::Auto>(camera.render_target)) {
-				main_window_query.each([&](flecs::entity entity, Window& window) {
-					camera.projection = glm::ortho(0.f, static_cast<float>(window.width), static_cast<float>(window.height), 0.f, -1.f, 1.f);
-					camera.viewport = RectF::from_xy_wh(0.f, 0.f, window.width, window.height);
-					camera.render_target = entity;
-				});
-			}
-		});
+	// TODO: observer for textures
 
 	world.observer<Camera>()
 		.event<WindowResize>()
 		.each([](flecs::iter& it, size_t i, Camera& camera) {
 			const auto eventData = it.param<WindowResize>();
 
-			if (std::holds_alternative<flecs::entity_t>(camera.render_target) && std::get<flecs::entity_t>(camera.render_target) == eventData->window_entity) {
-				camera.projection = glm::ortho(0.f, static_cast<float>(eventData->width), static_cast<float>(eventData->height), 0.f, -1.f, 1.f);
-				camera.viewport = RectF::from_xy_wh(0.f, 0.f, eventData->width, eventData->height);
-			}
+			camera.projection = glm::ortho(0.f, static_cast<float>(eventData->width), static_cast<float>(eventData->height), 0.f, -1.f, 1.f);
+			camera.viewport = RectF::from_xy_wh(0.f, 0.f, eventData->width, eventData->height);
 		});
 
 	world.system<Visible2d>()
@@ -169,11 +138,12 @@ CameraModule::CameraModule(flecs::world& world) {
 		});
 
 	world.system<RenderTexture, Window>()
-		.with<RenderTarget>().second<RenderTarget::WindowEntity>("$target")
+		.with<RenderTarget>("$target")
 		.term_at(1).src("$target")
 		.kind(Phases::PreRender)
 		.each([](RenderTexture& render_texture, Window& window) {
 			render_texture.texture = window.swapchain_texture;
+			render_texture.format  = window.swapchain_format;
 		});
 
 	//world.system<RenderTexture, flecs::pair<RenderTarget, RenderTarget::Texture>>()

@@ -59,17 +59,15 @@ void se::append_text_glyphs(
 	}
 }
 
-// Text pipeline (text.vert + text_sdf.frag) built for the given layout: one uniform with the
-// projection (b0) and one atlas texture with a sampler. Target: swapchain color and D16 without
-// depth test (drawn in the same render pass as the scene with depth).
-SDL_GPUGraphicsPipeline* se::create_text_pipeline(flecs::world& world, const RenderBufferLayout& layout) {
+// Text pipeline (text.vert + text_sdf.frag) for the given layout: one uniform with the projection (b0)
+// and one atlas texture with a sampler. No depth test; target formats come from the view.
+RenderPipelineDesc se::create_text_pipeline(flecs::world& world, const RenderBufferLayout& layout, flecs::entity_t layout_entity) {
 	const auto& device = world.get<RenderDevice>();
 
 	auto vert_shader = load_vertex_shader(device.gpu, "assets/shaders/out/text.vert.msl", layout);
 	auto frag_shader = load_fragment_shader(device.gpu, "assets/shaders/out/text_sdf.frag.msl", layout);
 
 	SDL_GPUColorTargetDescription color_target_description = {
-		.format = SDL_GetGPUSwapchainTextureFormat(device.gpu, world.get<WindowModule>().main_window),
 		.blend_state = {
 			.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA,
 			.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
@@ -112,20 +110,14 @@ SDL_GPUGraphicsPipeline* se::create_text_pipeline(flecs::world& world, const Ren
 			.enable_depth_test = false,
 			.enable_depth_write = false,
 		},
+		// formats come from the view: RenderPipelineCache creates the pipeline per target format
 		.target_info = {
 			.color_target_descriptions = &color_target_description,
 			.num_color_targets = 1,
-			.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D16_UNORM,
-			.has_depth_stencil_target = true,
 		},
 	};
 
-	auto pipeline = SDL_CreateGPUGraphicsPipeline(device.gpu, &pipeline_create_info);
-
-	SDL_ReleaseGPUShader(device.gpu, vert_shader);
-	SDL_ReleaseGPUShader(device.gpu, frag_shader);
-
-	return pipeline;
+	return make_pipeline_desc(device.gpu, pipeline_create_info, layout_entity);
 }
 
 SDL_GPUSampler* se::create_text_sampler(SDL_GPUDevice* gpu) {
@@ -183,10 +175,7 @@ TextRenderModule::TextRenderModule(flecs::world& world) {
 			auto layout_entity   = world.entity(pipeline_entity, "text2d_layout");
 
 			layout_entity.set(layout);
-			pipeline_entity.set<RenderPipeline>({
-				.pipeline = create_text_pipeline(world, layout),
-				.layout_entity = layout_entity,
-			});
+			pipeline_entity.set(create_text_pipeline(world, layout, layout_entity));
 			shader_entity.set<PassPipeline, MainPass>({
 				.pipeline = pipeline_entity,
 				.phase = world.id<Transparent2d>(),

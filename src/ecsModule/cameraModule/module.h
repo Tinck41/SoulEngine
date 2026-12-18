@@ -16,9 +16,6 @@ namespace se {
 	using CameraCompositionGraph = Dag<flecs::entity>;
 
 	struct Camera {
-		struct Auto {};
-		struct Empty {};
-
 		float fov = 60.f;
 
 		RectF viewport;
@@ -34,34 +31,22 @@ namespace se {
 		glm::mat4 view{ 1.f };       // Camera3d: lookAt(position, look_at)
 		glm::mat4 projection{ 1.f }; // screen ortho projection (2D and UI)
 
-		std::variant<Auto, Empty, flecs::entity_t, std::shared_ptr<Texture>> render_target = Auto{};
-
 		Color clear_color = TRANSPARENT;
 
 		bool skip_visible_check = false;
 		bool has_color_target = false;
 	};
 
-	struct RenderTarget {
-		struct WindowEntity {
-			flecs::entity_t entity;
-		};
-
-		struct TextureEntity {
-			flecs::entity_t entity;
-		};
-
-		struct Texture {
-			std::shared_ptr<se::Texture> ptr;
-		};
-	};
+	struct RenderTarget {};
 
 	struct RenderTexture {
 		SDL_GPUTexture* texture = nullptr;
+		SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID; // SDL cannot query a texture's format
 	};
 
 	struct Camera3d {
 		SDL_GPUTexture* depth_texture = nullptr;
+		SDL_GPUTextureFormat depth_format = SDL_GPU_TEXTUREFORMAT_D16_UNORM; // format depth_texture was created with
 	};
 
 	struct Camera2d {};

@@ -4,6 +4,7 @@
 #include "ecsModule/render_module/module.h"
 #include "flecs.h"
 #include "gpu_buffer.h"
+#include "render_target_format.h"
 #include "utils/sdl.h"
 
 #include <cassert>
@@ -13,14 +14,109 @@
 #include <string_view>
 #include <typeindex>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace se {
-	struct RenderPipeline {
-		SDL_GPUGraphicsPipeline* pipeline = nullptr;
+	// Everything about a graphics pipeline except its targets: the formats come from the view being
+	// drawn (RenderView::format), and RenderPipelineCache creates the SDL pipeline per target format.
+	// Owns its shaders (released with the description, not after the first pipeline) and the arrays
+	// the SDL create info points into. Move-only: a copy would release the shaders twice.
+	struct RenderPipelineDesc {
+		SDL_GPUDevice* device = nullptr;
+
+		SDL_GPUShader* vertex_shader   = nullptr;
+		SDL_GPUShader* fragment_shader = nullptr;
+
+		std::vector<SDL_GPUVertexBufferDescription> vertex_buffers;
+		std::vector<SDL_GPUVertexAttribute> vertex_attributes;
+
+		SDL_GPUPrimitiveType primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+		SDL_GPURasterizerState rasterizer_state{};
+		SDL_GPUDepthStencilState depth_stencil_state{}; // applied only when the view has a depth target
+		SDL_GPUColorTargetBlendState blend_state{};     // of the color target, when the view has one
 
 		// RenderBufferLayout: the resource contract of this pipeline's shaders
 		flecs::entity_t layout_entity = 0;
+
+		RenderPipelineDesc() = default;
+		~RenderPipelineDesc() { release(); }
+
+		RenderPipelineDesc(RenderPipelineDesc&& other) noexcept { *this = std::move(other); }
+		RenderPipelineDesc& operator=(RenderPipelineDesc&& other) noexcept {
+			if (this != &other) {
+				release();
+
+				device              = std::exchange(other.device, nullptr);
+				vertex_shader       = std::exchange(other.vertex_shader, nullptr);
+				fragment_shader     = std::exchange(other.fragment_shader, nullptr);
+				vertex_buffers      = std::move(other.vertex_buffers);
+				vertex_attributes   = std::move(other.vertex_attributes);
+				primitive_type      = other.primitive_type;
+				rasterizer_state    = other.rasterizer_state;
+				depth_stencil_state = other.depth_stencil_state;
+				blend_state         = other.blend_state;
+				layout_entity       = other.layout_entity;
+			}
+
+			return *this;
+		}
+
+		RenderPipelineDesc(const RenderPipelineDesc&) = delete;
+		RenderPipelineDesc& operator=(const RenderPipelineDesc&) = delete;
+
+	private:
+		void release() {
+			if (device && vertex_shader)   SDL_ReleaseGPUShader(device, vertex_shader);
+			if (device && fragment_shader) SDL_ReleaseGPUShader(device, fragment_shader);
+
+			vertex_shader   = nullptr;
+			fragment_shader = nullptr;
+		}
+	};
+
+	// Builds a description from a pipeline create info the usual way: takes ownership of its shaders,
+	// copies its vertex input arrays, rasterizer, depth stencil and blend state (of color target 0).
+	// target_info is ignored: formats come from the view.
+	RenderPipelineDesc make_pipeline_desc(SDL_GPUDevice* device, const SDL_GPUGraphicsPipelineCreateInfo& info, flecs::entity_t layout_entity);
+
+	// SDL pipelines by (description entity, target format), created on first use by the render loop.
+	// A failed creation is cached as nullptr too, so it is reported once and not retried every frame.
+	struct RenderPipelineCache {
+		struct Key {
+			flecs::entity_t desc = 0;
+			RenderTargetFormat target;
+
+			bool operator==(const Key&) const = default;
+		};
+
+		struct KeyHash {
+			std::size_t operator()(const Key& key) const {
+				return std::hash<flecs::entity_t>{}(key.desc) ^ (RenderTargetFormatHash{}(key.target) * 31);
+			}
+		};
+
+		SDL_GPUDevice* device = nullptr;
+		std::unordered_map<Key, SDL_GPUGraphicsPipeline*, KeyHash> pipelines;
+
+		SDL_GPUGraphicsPipeline* get(flecs::entity_t desc_entity, const RenderPipelineDesc& desc, const RenderTargetFormat& target);
+
+		// Drops (and releases) every pipeline built from this description: it changed or went away.
+		void invalidate(flecs::entity_t desc_entity);
+
+		RenderPipelineCache() = default;
+		~RenderPipelineCache();
+
+		RenderPipelineCache(RenderPipelineCache&& other) noexcept
+			: device(std::exchange(other.device, nullptr)), pipelines(std::move(other.pipelines)) {}
+		RenderPipelineCache& operator=(RenderPipelineCache&& other) noexcept {
+			std::swap(device, other.device);
+			std::swap(pipelines, other.pipelines);
+			return *this;
+		}
+
+		RenderPipelineCache(const RenderPipelineCache&) = delete;
+		RenderPipelineCache& operator=(const RenderPipelineCache&) = delete;
 	};
 
 	struct RenderBufferSlot {

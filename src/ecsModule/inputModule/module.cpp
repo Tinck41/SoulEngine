@@ -191,9 +191,14 @@ InputModule::InputModule(flecs::world& world) {
 
 	world.component<Input>().add(flecs::Singleton);
 
+	auto window_camera_q = world.query_builder()
+		.with<Camera>()
+		.with<RenderTarget>("$target")
+		.build();
+
 	world.system<Input, AppState>()
 		.kind(Phases::HandleInput)
-		.each([&world](Input& input, AppState& app_state) {
+		.each([&world, window_camera_q](Input& input, AppState& app_state) {
 			for (auto& [key, state] : input.keys) {
 				state.pressed = false;
 				state.released = false;
@@ -234,17 +239,19 @@ InputModule::InputModule(flecs::world& world) {
 
 						SDL_GetWindowSize(window.handle, &event.width, &event.height);
 
-						world.each<Camera>([&](flecs::entity entity, Camera& camera) {
-							if (std::holds_alternative<flecs::entity_t>(camera.render_target) && std::get<flecs::entity_t>(camera.render_target) != window_entity) {
-								return;
-							}
-
-							world.event<WindowResize>()
-								.id<Camera>()
-								.entity(entity)
-								.ctx(event)
-								.emit();
-						});
+						window_camera_q
+							.set_var("target", window_entity)
+							.run([&event](flecs::iter& it) {
+								while (it.next()) {
+									for (auto i : it) {
+										it.world().event<WindowResize>()
+											.id<Camera>()
+											.entity(it.entity(i))
+											.ctx(event)
+											.emit();
+									}
+								}
+							});
 
 						window.width = event.width;
 						window.height = event.height;
@@ -256,7 +263,7 @@ InputModule::InputModule(flecs::world& world) {
 							return;
 						}
 
-						window.window_state = Window::WindowState::Hidden;
+						window.state = Window::WindowState::Hidden;
 					});
 				}
 				else if (event.type == SDL_EVENT_WINDOW_EXPOSED) {
@@ -265,7 +272,20 @@ InputModule::InputModule(flecs::world& world) {
 							return;
 						}
 
-						window.window_state = Window::WindowState::Present;
+						window.state = Window::WindowState::Present;
+					});
+				}
+				else if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+					world.each([&](flecs::entity entity, Window& window) {
+						if (event.window.windowID != SDL_GetWindowID(window.handle)) {
+							return;
+						}
+
+						if (entity.has<MainWindow>()) {
+							app_state = AppState::Exit;
+						}
+
+						entity.destruct();
 					});
 				}
 				else if (event.type == SDL_EVENT_KEY_DOWN) {
