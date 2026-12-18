@@ -1,4 +1,28 @@
 using se.RenderModule
+using se.WindowModule
+using se.CameraModule
+using se.CameraControllerModule
+using se.TransformModule
+
+main_window {
+	Window: {
+		width: 600,
+		height: 600,
+		flags: Resizable
+	}
+	MainWindow
+}
+
+camera {
+	Camera3d
+	(RenderTarget, main_window)
+	Transform: {
+		translation: { 0, 1, 6 }
+	}
+	CameraController: {
+		speed: 5
+	}
+}
 
 renderer {
 	shadow_pass {
@@ -11,11 +35,18 @@ renderer {
 	main_pass {
 		MainPass
 		RenderPhases: {
-			order: [ Opaque3d, Transparent3d, Opaque2d, Transparent2d, TransparentUi ]
+			order: [ Opaque3d, Skybox, Transparent3d, Opaque2d, Transparent2d, TransparentUi ]
+		}
+	}
+
+	tone_mapping_pass {
+		ToneMappingPass
+		RenderPhases: {
+			order: [ Transparent2d ]
 		}
 	}
 
 	RenderPasses: {
-		order: [ shadow_pass, main_pass ]
+		order: [ shadow_pass, main_pass, tone_mapping_pass ]
 	}
 }
