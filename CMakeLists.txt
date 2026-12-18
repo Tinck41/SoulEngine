@@ -67,6 +67,8 @@ add_library(${PROJECT_NAME} STATIC
 	src/ecsModule/cameraModule/module.cpp
 	src/ecsModule/inputModule/module.h
 	src/ecsModule/inputModule/module.cpp
+	src/ecsModule/camera_controller_module/module.h
+	src/ecsModule/camera_controller_module/module.cpp
 	#src/ecsModule/playerModule/module.h
 	#src/ecsModule/playerModule/module.cpp
 	src/ecsModule/transformModule/module.h
@@ -83,6 +85,7 @@ add_library(${PROJECT_NAME} STATIC
 	src/ecsModule/render_module/material.h
 	src/ecsModule/render_module/render_data_extractor.h
 	src/ecsModule/render_module/render_phase.h
+	src/ecsModule/render_module/render_target_format.h
 	src/ecsModule/render_module/render_phase.cpp
 	src/ecsModule/render_module/module.h
 	src/ecsModule/render_module/module.cpp
