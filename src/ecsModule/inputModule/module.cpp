@@ -205,10 +205,13 @@ InputModule::InputModule(flecs::world& world) {
 			}
 
 			input.mouse.wheel = glm::vec2(0.f);
+			input.mouse.delta = glm::vec2(0.f);
 			input.mouse.left.pressed = false;
 			input.mouse.left.released = false;
 			input.mouse.right.pressed = false;
 			input.mouse.right.released = false;
+			input.mouse.middle.pressed = false;
+			input.mouse.middle.released = false;
 			input.mouse.moved = false;
 
 			SDL_Event event;
@@ -301,6 +304,11 @@ InputModule::InputModule(flecs::world& world) {
 				else if (event.type == SDL_EVENT_MOUSE_MOTION) {
 					input.mouse.position.x = event.motion.x;
 					input.mouse.position.y = event.motion.y;
+
+					// several motion events per frame: accumulate
+					input.mouse.delta.x += event.motion.xrel;
+					input.mouse.delta.y += event.motion.yrel;
+					input.mouse.moved = true;
 				}
 				else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
 					if (event.button.button == SDL_BUTTON_LEFT) {
@@ -309,9 +317,14 @@ InputModule::InputModule(flecs::world& world) {
 						input.mouse.left.released = false;
 					}
 					else if (event.button.button == SDL_BUTTON_RIGHT) {
-						input.mouse.right.pressed = !input.mouse.left.remain;
+						input.mouse.right.pressed = !input.mouse.right.remain;
 						input.mouse.right.remain = true;
 						input.mouse.right.released = false;
+					}
+					else if (event.button.button == SDL_BUTTON_MIDDLE) {
+						input.mouse.middle.pressed = !input.mouse.middle.remain;
+						input.mouse.middle.remain = true;
+						input.mouse.middle.released = false;
 					}
 				}
 				else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
@@ -324,6 +337,11 @@ InputModule::InputModule(flecs::world& world) {
 						input.mouse.right.pressed = false;
 						input.mouse.right.remain = false;
 						input.mouse.right.released = true;
+					}
+					else if (event.button.button == SDL_BUTTON_MIDDLE) {
+						input.mouse.middle.pressed = false;
+						input.mouse.middle.remain = false;
+						input.mouse.middle.released = true;
 					}
 				}
 				else if (event.type == SDL_EVENT_MOUSE_WHEEL) {

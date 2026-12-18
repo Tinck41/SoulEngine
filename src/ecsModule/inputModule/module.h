@@ -120,8 +120,10 @@ namespace se {
 	struct MouseState{
 		KeyState left;
 		KeyState right;
-		glm::vec2 position;
-		glm::vec2 wheel;
+		KeyState middle;
+		glm::vec2 position{ 0.f };
+		glm::vec2 delta{ 0.f }; // relative motion this frame (also in relative mouse mode, where position stays put)
+		glm::vec2 wheel{ 0.f };
 		bool moved = false;
 	};
 
