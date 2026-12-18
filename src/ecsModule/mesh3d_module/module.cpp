@@ -31,6 +31,61 @@ uint64_t group_by_relation(flecs::world_t *world, flecs::table_t *table, flecs::
 	return target;
 }
 
+namespace {
+	// Per vertex tangents (xyz + handedness in w) for normal mapping. Must run before vertices are
+	// welded: meshopt writes one tangent per index (corner).
+	void generate_tangents(std::vector<Vertex3d>& vertices, const std::vector<uint32_t>& indices) {
+		if (indices.empty()) {
+			return;
+		}
+
+		std::vector<glm::vec4> tangents(indices.size());
+
+		meshopt_generateTangents(
+			&tangents[0].x, indices.data(), indices.size(),
+			&vertices[0].position.x, vertices.size(), sizeof(Vertex3d),
+			&vertices[0].normal.x, sizeof(Vertex3d),
+			&vertices[0].uv.x, sizeof(Vertex3d)
+		);
+
+		for (size_t i = 0; i < indices.size(); ++i) {
+			vertices[indices[i]].tangent = tangents[i];
+		}
+	}
+
+	// Appends geometry to the global mesh buffers (uploaded by render_module) and returns its Mesh3d.
+	Mesh3d append_mesh(const flecs::world& world, const std::vector<Vertex3d>& vertices, const std::vector<uint32_t>& indices) {
+		Mesh3d mesh;
+
+		mesh.vertices_offset = global_buffer<Vertex3d>(world, world.id<Vertex3d>()).append(vertices);
+		mesh.indices_offset  = global_buffer<uint32_t>(world, world.id<uint32_t>()).append(indices);
+
+		mesh.vertices_num = vertices.size();
+		mesh.indices_num  = indices.size();
+
+		return mesh;
+	}
+
+	// size.x by size.y quad in the XY plane facing +Z, counter-clockwise from the front.
+	Mesh3d append_quad(const flecs::world& world, glm::vec2 size) {
+		const auto half = size * 0.5f;
+		const auto normal = glm::vec3(0.f, 0.f, 1.f);
+
+		std::vector<Vertex3d> vertices = {
+			Vertex3d{ .position = { -half.x,  half.y, 0.f }, .uv = { 0.f, 0.f }, .normal = normal }, // top left
+			Vertex3d{ .position = { -half.x, -half.y, 0.f }, .uv = { 0.f, 1.f }, .normal = normal }, // bottom left
+			Vertex3d{ .position = {  half.x, -half.y, 0.f }, .uv = { 1.f, 1.f }, .normal = normal }, // bottom right
+			Vertex3d{ .position = {  half.x,  half.y, 0.f }, .uv = { 1.f, 0.f }, .normal = normal }, // top right
+		};
+
+		const std::vector<uint32_t> indices = { 0, 1, 2, 2, 3, 0 };
+
+		generate_tangents(vertices, indices);
+
+		return append_mesh(world, vertices, indices);
+	}
+}
+
 Mesh3dModule::Mesh3dModule(flecs::world& world) {
 	world.module<Mesh3dModule>();
 
@@ -54,9 +109,13 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 		.add(flecs::With, world.component<Mesh3dInstance>());
 	world.component<ObjAsset>()
 		.member(&ObjAsset::path, "path")
-		.member(&ObjAsset::diffuse_map_path, "diffuse_map_path")
-		.member(&ObjAsset::specular_map_path, "specular_map_path")
 		.add(flecs::OnInstantiate, flecs::Inherit);
+	// not inherited: every instance gets its own copy and its own Mesh3d (the geometry is shared)
+	world.component<QuadMesh3d>()
+		.member(&QuadMesh3d::size, "size")
+		.add(flecs::With, world.component<Transform>());
+	world.component<Mesh3dQuadCache>()
+		.add(flecs::Singleton);
 	world.component<Mesh3dUniform>()
 		.member(&Mesh3dUniform::model, "model");
 	world.component<Mesh3dRenderer>()
@@ -177,6 +236,7 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 				.frag_textures = { // order = t0..t3 / s0..s3 in mesh3d_pull.frag.hlsl
 					{ .local_index = 0 },
 					{ .local_index = 1 },
+					{ .local_index = 2 },
 					{ .global_id = world.id<ShadowMap>(), .source = RenderTextureSlot::Source::Global },
 					{ .global_id = world.id<ShadowAtlasMap>(), .source = RenderTextureSlot::Source::Global },
 				},
@@ -195,7 +255,7 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 					.format = SDL_GetGPUSwapchainTextureFormat(device.gpu, window),
 				};
 
-				std::array<SDL_GPUVertexAttribute, 4> vertex_attrs{
+				std::array<SDL_GPUVertexAttribute, 5> vertex_attrs{
 					SDL_GPUVertexAttribute{
 						.location = 0,
 						.format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,
@@ -215,6 +275,11 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 						.location = 3,
 						.format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,
 						.offset = offsetof(Vertex3d, normal),
+					},
+					SDL_GPUVertexAttribute{
+						.location = 4,
+						.format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, // w: bitangent sign
+						.offset = offsetof(Vertex3d, tangent),
 					},
 				};
 
@@ -251,11 +316,27 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 					},
 				};
 
-				SDL_GPUSamplerCreateInfo sampler_create_info{};
+				// material maps: trilinear + anisotropic over the full mip chain (max_lod 0 would pin level 0)
+				SDL_GPUSamplerCreateInfo material_sampler_info{
+					.min_filter = SDL_GPU_FILTER_LINEAR,
+					.mag_filter = SDL_GPU_FILTER_LINEAR,
+					.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR,
+					.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_REPEAT,
+					.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_REPEAT,
+					.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_REPEAT,
+					.max_anisotropy = 8.f,
+					.min_lod = 0.f,
+					.max_lod = 1000.f,
+					.enable_anisotropy = true,
+				};
 
-				auto diffuse_map_smp  = SDL_CreateGPUSampler(device.gpu, &sampler_create_info);
-				auto specular_map_smp = SDL_CreateGPUSampler(device.gpu, &sampler_create_info);
-				auto shadow_map_smp   = SDL_CreateGPUSampler(device.gpu, &sampler_create_info);
+				// shadow map: nearest, PCF compares texels by hand
+				SDL_GPUSamplerCreateInfo shadow_sampler_info{};
+
+				auto diffuse_map_smp  = SDL_CreateGPUSampler(device.gpu, &material_sampler_info);
+				auto specular_map_smp = SDL_CreateGPUSampler(device.gpu, &material_sampler_info);
+				auto normal_map_smp   = SDL_CreateGPUSampler(device.gpu, &material_sampler_info);
+				auto shadow_map_smp   = SDL_CreateGPUSampler(device.gpu, &shadow_sampler_info);
 
 				auto pipeline         = SDL_CreateGPUGraphicsPipeline(device.gpu, &pipeline_create_info);
 
@@ -264,7 +345,8 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 
 				main_layout.frag_textures[0].sampler = diffuse_map_smp;
 				main_layout.frag_textures[1].sampler = specular_map_smp;
-				main_layout.frag_textures[2].sampler = shadow_map_smp;
+				main_layout.frag_textures[2].sampler = normal_map_smp;
+				main_layout.frag_textures[3].sampler = shadow_map_smp;
 
 				// shadow atlas: nearest + clamp, PCF is done by hand inside the view tile
 				SDL_GPUSamplerCreateInfo point_shadow_sampler_info{
@@ -276,7 +358,7 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 					.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
 				};
 
-				main_layout.frag_textures[3].sampler = SDL_CreateGPUSampler(device.gpu, &point_shadow_sampler_info);
+				main_layout.frag_textures[4].sampler = SDL_CreateGPUSampler(device.gpu, &point_shadow_sampler_info);
 
 				main_pipeline_entity.set<RenderPipeline>({
 					.pipeline = pipeline,
@@ -310,17 +392,18 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 		.term_at(2).src<RenderDevice>()
 		.with<Mesh3dRenderer>().src<Mesh3dRenderer>().filter()
 		.event(flecs::OnSet)
-		.each([](flecs::entity entity, ObjAsset& asset, AssetStorage& storage, RenderDevice& device) {
+		.each([](flecs::entity entity, ObjAsset& asset, AssetStorage&, RenderDevice&) {
 			auto mesh_e = entity.world().entity(asset.path.c_str())
 				.add(flecs::Prefab);
 
-			auto& mesh = mesh_e.ensure<Mesh3d>();
+			// ObjAsset is inherited, so OnSet fires for every instance of a prefab: load the file once
+			if (const auto* loaded = mesh_e.try_get<Mesh3d>(); loaded && loaded->indices_num > 0) {
+				entity.is_a(mesh_e);
+				return;
+			}
 
 			std::vector<Vertex3d> vertices;
 			std::vector<uint32_t> indices;
-
-			mesh.diffuse_map = storage.load_texture(*device.gpu, asset.diffuse_map_path);
-			mesh.specular_map = storage.load_texture(*device.gpu, asset.specular_map_path);
 
 			tinyobj::attrib_t attrib;
 			std::vector<tinyobj::shape_t> shapes;
@@ -360,6 +443,9 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 				}
 			}
 
+			// tangents per corner, before welding: corners with different tangents stay separate vertices
+			generate_tangents(vertices, indices);
+
 			// tinyobj yields one vertex per face corner: weld identical vertices so the post-transform
 			// vertex cache works, then reorder indices for the cache and vertices for fetch locality
 			if (!indices.empty()) {
@@ -383,17 +469,42 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 				vertices.resize(fetched_count);
 			}
 
-			const auto w = entity.world();
-
-			mesh.vertices_offset = global_buffer<Vertex3d>(w, w.id<Vertex3d>()).append(vertices);
-			mesh.indices_offset  = global_buffer<uint32_t>(w, w.id<uint32_t>()).append(indices);
-
-			mesh.vertices_num = vertices.size();
-			mesh.indices_num = indices.size();
-
-			//mesh_e.set(create_mesh3d_material(world));
+			mesh_e.set(append_mesh(entity.world(), vertices, indices));
 
 			entity.is_a(mesh_e);
+		});
+
+	// Loads the material maps. Matches prefabs and only owned materials: a material set on a prefab
+	// is loaded once there and its instances inherit the loaded maps.
+	world.observer<PhongMaterial, AssetStorage, RenderDevice>()
+		.term_at(0).self()
+		.term_at(1).src<AssetStorage>()
+		.term_at(2).src<RenderDevice>()
+		.query_flags(EcsQueryMatchPrefab)
+		.event(flecs::OnSet)
+		.each([](PhongMaterial& material, AssetStorage& storage, RenderDevice& device) {
+			material.diffuse_map  = storage.load_texture(*device.gpu, material.diffuse_map_path);
+			material.specular_map = storage.load_texture(*device.gpu, material.specular_map_path);
+			material.normal_map   = storage.load_texture(*device.gpu, material.normal_map_path);
+		});
+
+	// Quad geometry is created once per size; the entity gets its own Mesh3d pointing to it.
+	world.observer<const QuadMesh3d, Mesh3dQuadCache>()
+		.term_at(1).src<Mesh3dQuadCache>()
+		.with<Mesh3dRenderer>().src<Mesh3dRenderer>().filter()
+		.event(flecs::OnSet)
+		.each([](flecs::entity entity, const QuadMesh3d& quad, Mesh3dQuadCache& cache) {
+			const auto found = std::ranges::find_if(cache.meshes, [&](const auto& entry) { return entry.first == quad.size; });
+
+			if (found != cache.meshes.end()) {
+				entity.set<Mesh3d>(found->second);
+				return;
+			}
+
+			const auto mesh = append_quad(entity.world(), quad.size);
+
+			cache.meshes.emplace_back(quad.size, mesh);
+			entity.set<Mesh3d>(mesh);
 		});
 
 	// ---- Phases::Update ----
@@ -450,6 +561,12 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 								vertex.uv.y = 1.f - attrib.texcoords[2 * idx.texcoord_index + 1];
 							}
 
+							if (idx.normal_index >= 0) {
+								vertex.normal.x = attrib.normals[3 * idx.normal_index + 0];
+								vertex.normal.y = attrib.normals[3 * idx.normal_index + 1];
+								vertex.normal.z = attrib.normals[3 * idx.normal_index + 2];
+							}
+
 							indices.push_back(vertices.size());
 							vertices.push_back(vertex);
 						}
@@ -462,6 +579,8 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 			default:
 				break;
 			}
+
+			generate_tangents(vertices, indices);
 
 			if (!static_cast<bool>(descriotion.optimization_flags & Mesh3dDescription::OptimizationFlags::None)) {
 				const auto optimaze_indexing            = static_cast<bool>(descriotion.optimization_flags & Mesh3dDescription::OptimizationFlags::Indexing);
@@ -542,7 +661,7 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 	// Fills ExtractedRenderData<ExtractedMesh3d> (what the extractors upload into buffers)
 	// and the candidates (what gets drawn). Distribution to views, batching, extraction and
 	// upload happen in render_module by layout.
-	world.system<const Mesh3d, const GlobalTransform, const PhongMaterial, const Shader*>()
+	world.system<const Mesh3d, const GlobalTransform, const PhongMaterial*, const Shader*>()
 		.group_by<Mesh3d>(group_by_relation)
 		.kind(Phases::CollectRenderData)
 		.run([](flecs::iter& it) {
@@ -559,17 +678,18 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 
 				const auto mesh_field      = it.field<const Mesh3d>(0);
 				const auto transform_field = it.field<const GlobalTransform>(1);
-				const auto material_field  = it.field<const PhongMaterial>(2);
-
 				// a field inherited from a prefab is a single value at [0], an owned one is at [i]
 				const bool mesh_self     = it.is_self(0);
-				const bool material_self = it.is_self(2);
+				const bool material_set  = it.is_set(2);
+				const bool material_self = material_set && it.is_self(2);
 				const bool shader_set    = it.is_set(3);
 				const bool shader_self   = shader_set && it.is_self(3);
 
 				for (auto i : it) {
+					static const PhongMaterial default_material{};
+
 					const auto& mesh     = mesh_field[mesh_self ? i : 0];
-					const auto& material = material_field[material_self ? i : 0];
+					const auto& material = material_set ? it.field<const PhongMaterial>(2)[material_self ? i : 0] : default_material;
 
 					if (mesh.indices_num == 0) {
 						continue; // geometry is not loaded yet
@@ -586,8 +706,9 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 						}
 					}
 
-					SDL_GPUTexture* diffuse  = mesh.diffuse_map  ? &mesh.diffuse_map->get_gpu_texture()  : nullptr;
-					SDL_GPUTexture* specular = mesh.specular_map ? &mesh.specular_map->get_gpu_texture() : nullptr;
+					SDL_GPUTexture* diffuse  = material.diffuse_map  ? &material.diffuse_map->get_gpu_texture()  : nullptr;
+					SDL_GPUTexture* specular = material.specular_map ? &material.specular_map->get_gpu_texture() : nullptr;
+					SDL_GPUTexture* normal   = material.normal_map   ? &material.normal_map->get_gpu_texture()   : nullptr;
 
 					const auto entity_id = it.entity(i).id();
 
@@ -596,7 +717,7 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 						.shader_entity   = shader_entity,
 						.extracted_index = extracted.size(),
 						.sort_value      = static_cast<float>(group_id),
-						.textures        = { diffuse, specular },   // order = local_index of the layout's texture slots
+						.textures        = { diffuse, specular, normal },   // order = local_index of the layout's texture slots
 						.num_indices     = static_cast<uint32_t>(mesh.indices_num),
 						.first_index     = static_cast<uint32_t>(mesh.indices_offset),
 						.vertex_offset   = static_cast<int32_t>(mesh.vertices_offset),
@@ -611,9 +732,11 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 						.indices_size    = mesh.indices_num,
 						.diffuse_map     = diffuse,
 						.specular_map    = specular,
+						.normal_map      = normal,
 						.transform       = transform_field[i].matrix,
+						.normal_matrix   = glm::mat4(glm::transpose(glm::inverse(glm::mat3(transform_field[i].matrix)))),
 						.color           = mesh.color,
-						.material        = material,
+						.shininess       = material.shininess,
 					});
 				}
 			}
@@ -622,18 +745,21 @@ Mesh3dModule::Mesh3dModule(flecs::world& world) {
 	// ---- Singletons ----
 
 	world.add<Mesh3dAllocator>();
+	world.add<Mesh3dQuadCache>();
 	world.add<ExtractedRenderData<ExtractedMesh3d>>();
 
 	world.set<RenderDataExtractor, Mesh3dMaterail>(RenderDataExtractor::make<ExtractedMesh3d>(
 		[](const ExtractedMesh3d& m) {
-			return Mesh3dMaterail{ m.material };
+			return Mesh3dMaterail{ .shininess = m.shininess };
 		}
 	));
 	world.set<RenderDataExtractor, Mesh3dInstance>(RenderDataExtractor::make<ExtractedMesh3d>(
 		[](const ExtractedMesh3d& m) {
 			return Mesh3dInstance{
 				.model = m.transform,
-				.flags = static_cast<uint32_t>(m.diffuse_map ? Mesh3dShaderFlags::Textured : Mesh3dShaderFlags::None),
+				.normal_matrix = m.normal_matrix,
+				.flags = static_cast<uint32_t>(m.diffuse_map ? Mesh3dShaderFlags::Textured : Mesh3dShaderFlags::None)
+					| static_cast<uint32_t>(m.normal_map ? Mesh3dShaderFlags::HasNormalMap : Mesh3dShaderFlags::None),
 			};
 		}
 	));

@@ -206,6 +206,9 @@ RenderModule::RenderModule(flecs::world& world) {
 
 	world.component<PhongMaterial>()
 		.member(&PhongMaterial::shininess, "shininess")
+		.member(&PhongMaterial::diffuse_map_path, "diffuse_map_path")
+		.member(&PhongMaterial::specular_map_path, "specular_map_path")
+		.member(&PhongMaterial::normal_map_path, "normal_map_path")
 		.add(flecs::OnInstantiate, flecs::Inherit);
 
 	world.component<RenderPipeline>()

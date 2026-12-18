@@ -4,6 +4,10 @@
 #include "ecsModule/common.h"
 #include "spdlog/spdlog.h"
 
+#include <algorithm>
+#include <bit>
+#include <cstring>
+
 using namespace se;
 
 #define FONT_BASE_SIZE 64
@@ -25,21 +29,93 @@ std::shared_ptr<Texture> AssetStorage::load_texture(SDL_GPUDevice& gpu, const st
 		return nullptr;
 	}
 
-	if (!textures.contains(path)) {
-		auto copy_cmd_buf = SDL_AcquireGPUCommandBuffer(&gpu);
-		auto copy_pass = SDL_BeginGPUCopyPass(copy_cmd_buf);
-
-		glm::ivec2 size;
-
-		auto texture = IMG_LoadGPUTexture(&gpu, copy_pass, path.c_str(), &size.x, &size.y);
-
-		SDL_EndGPUCopyPass(copy_pass);
-		assert(SDL_SubmitGPUCommandBuffer(copy_cmd_buf) && SDL_GetError());
-
-		textures[path] = std::make_shared<Texture>(&gpu, texture, size);
+	if (const auto found = textures.find(path); found != textures.end()) {
+		return found->second;
 	}
 
-	return textures.at(path);
+	SDL_Surface* raw = IMG_Load(path.c_str());
+
+	if (!raw) {
+		spdlog::error("[assets]: failed to load texture {}: {}", path, SDL_GetError());
+		return nullptr;
+	}
+
+	SDL_Surface* surface = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32);
+	SDL_DestroySurface(raw);
+
+	if (!surface) {
+		spdlog::error("[assets]: failed to convert texture {}: {}", path, SDL_GetError());
+		return nullptr;
+	}
+
+	const auto width  = static_cast<Uint32>(surface->w);
+	const auto height = static_cast<Uint32>(surface->h);
+
+	// Full mip chain, generated on the GPU from level 0: without mips minified textures alias and
+	// normal maps shimmer. Mip generation blits, hence COLOR_TARGET. Samplers with max_lod 0
+	// (the zero-initialized default) still read only level 0.
+	const auto num_levels = static_cast<Uint32>(std::bit_width(std::max(width, height)));
+
+	const auto texture_create_info = SDL_GPUTextureCreateInfo{
+		.type = SDL_GPU_TEXTURETYPE_2D,
+		.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+		.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,
+		.width = width,
+		.height = height,
+		.layer_count_or_depth = 1,
+		.num_levels = num_levels,
+	};
+
+	SDL_GPUTexture* texture = SDL_CreateGPUTexture(&gpu, &texture_create_info);
+
+	if (!texture) {
+		spdlog::error("[assets]: failed to create texture {}: {}", path, SDL_GetError());
+		SDL_DestroySurface(surface);
+		return nullptr;
+	}
+
+	const auto row_bytes = static_cast<size_t>(width) * 4;
+
+	const SDL_GPUTransferBufferCreateInfo transfer_create_info{
+		.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+		.size = static_cast<Uint32>(row_bytes * height),
+	};
+
+	SDL_GPUTransferBuffer* transfer = SDL_CreateGPUTransferBuffer(&gpu, &transfer_create_info);
+	auto* mapped = static_cast<std::uint8_t*>(SDL_MapGPUTransferBuffer(&gpu, transfer, false));
+
+	// the surface pitch may be wider than its rows
+	for (Uint32 y = 0; y < height; ++y) {
+		std::memcpy(mapped + y * row_bytes, static_cast<const std::uint8_t*>(surface->pixels) + y * surface->pitch, row_bytes);
+	}
+
+	SDL_UnmapGPUTransferBuffer(&gpu, transfer);
+	SDL_DestroySurface(surface);
+
+	SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(&gpu);
+	SDL_GPUCopyPass* copy_pass = SDL_BeginGPUCopyPass(cmd);
+
+	const SDL_GPUTextureTransferInfo source{ .transfer_buffer = transfer, .offset = 0 };
+	const SDL_GPUTextureRegion destination{ .texture = texture, .mip_level = 0, .w = width, .h = height, .d = 1 };
+
+	SDL_UploadToGPUTexture(copy_pass, &source, &destination, false);
+	SDL_EndGPUCopyPass(copy_pass);
+
+	// must be outside of any pass
+	if (num_levels > 1) {
+		SDL_GenerateMipmapsForGPUTexture(cmd, texture);
+	}
+
+	if (!SDL_SubmitGPUCommandBuffer(cmd)) {
+		spdlog::error("[assets]: texture upload submit failed for {}: {}", path, SDL_GetError());
+	}
+
+	SDL_ReleaseGPUTransferBuffer(&gpu, transfer);
+
+	auto result = std::make_shared<Texture>(&gpu, texture, glm::vec2(width, height));
+	textures[path] = result;
+
+	return result;
 }
 
 std::shared_ptr<Texture> AssetStorage::load_cubemap(SDL_GPUDevice& gpu, const std::string& id, const std::array<std::string, 6>& faces_path) {
@@ -48,7 +124,7 @@ std::shared_ptr<Texture> AssetStorage::load_cubemap(SDL_GPUDevice& gpu, const st
 	}
 
 	if (!textures.contains(id)) {
-		std::array<SDL_Surface*, 6> surfaces;
+		std::array<SDL_Surface*, 6> surfaces{}; // nullptr: cleanup() may run before all faces are loaded
 		glm::ivec2 size;
 
 		const auto cleanup = [&surfaces] {
@@ -152,7 +228,12 @@ std::shared_ptr<Texture> AssetStorage::load_cubemap(SDL_GPUDevice& gpu, const st
 		}
 
 		SDL_EndGPUCopyPass(copy_pass);
-		assert(SDL_SubmitGPUCommandBuffer(cmd) && SDL_GetError());
+
+		// not inside assert: with NDEBUG the submit itself would be compiled out
+		if (!SDL_SubmitGPUCommandBuffer(cmd)) {
+			spdlog::error("[assets]: cubemap upload submit failed for {}: {}", id, SDL_GetError());
+		}
+
 		SDL_ReleaseGPUTransferBuffer(&gpu, tex_transfer_buf);
 
 		textures[id] = std::make_shared<Texture>(&gpu, texture, size);

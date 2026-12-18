@@ -11,6 +11,7 @@
 #include <cassert>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <typeindex>
 #include <vector>
 
@@ -124,6 +125,21 @@ namespace se {
 
 	struct ViewOf {};
 	struct BoundTo {};
+
+	// Blinn-Phong surface. Usually set on a prefab and inherited by its instances. The maps are
+	// loaded from their paths when the material is set (once on the prefab, not per instance);
+	// an empty path leaves the map empty (the render loop binds the white fallback).
+	struct PhongMaterial {
+		float shininess = 32.f;
+
+		std::string diffuse_map_path;
+		std::string specular_map_path;
+		std::string normal_map_path;
+
+		std::shared_ptr<Texture> diffuse_map;
+		std::shared_ptr<Texture> specular_map;
+		std::shared_ptr<Texture> normal_map;
+	};
 
 	struct DirLight {
 		glm::vec3 direction;

@@ -24,20 +24,30 @@ namespace se {
 
 		SDL_GPUTexture* diffuse_map = nullptr;
 		SDL_GPUTexture* specular_map = nullptr;
+		SDL_GPUTexture* normal_map = nullptr;
 
 		glm::mat4 transform;
+		glm::mat4 normal_matrix; // transpose(inverse(mat3(transform))) in the upper 3x3
 		Color color;
 
-		PhongMaterial material;
+		float shininess = 32.f;
 	};
 
+	// Per instance data in the storage buffer (struct InstanceData in mesh3d_pull.vert.hlsl and
+	// shadow.vert.hlsl: both must keep this layout, the stride is shared).
 	struct Mesh3dInstance {
 		glm::mat4 model;
+		glm::mat4 normal_matrix; // normals need the inverse transpose: model is right only for uniform scale
 		uint32_t flags = 0;
 		uint32_t padding[3];
 	};
+	static_assert(sizeof(Mesh3dInstance) == 144, "Mesh3dInstance must match struct InstanceData");
 
-	struct Mesh3dMaterail : public PhongMaterial {};
+	// Per instance material data in the storage buffer (struct Material in mesh3d_pull.frag.hlsl).
+	struct Mesh3dMaterail {
+		float shininess = 32.f;
+		float padding[3];
+	};
 
 	// Default mesh shader (shadow and main pass variants). Set up by an observer when added.
 	// Vertices and indices of all meshes live in the global registry buffers:
@@ -54,6 +64,7 @@ namespace se {
 	enum class Mesh3dShaderFlags : uint32_t {
 		None = 0,
 		Textured = 1 << 0,
+		HasNormalMap = 1 << 1,
 	};
 
 	//std::pair<uint64_t, uint64_t> request_mesh3d_allocate(Mesh3dAllocator& allocator, std::vector<Vertex3d> vertices, std::vector<uint32_t> indices);

@@ -72,23 +72,27 @@ struct Input {
 	float4 frag_pos_light_space : TEXCOORD4;
 	uint flags : TEXCOORD5;
 	uint id : TEXCOORD6;
+	float3x3 TBN : TEXCOORD7;
 };
 
 // sampled textures first (t0..t3), then storage buffers (t4..t7)
 Texture2D<float4> diffuse_map : register(t0, space2);
 Texture2D<float4> specular_map : register(t1, space2);
-Texture2D<float> shadow_map : register(t2, space2);
-Texture2D<float> shadow_atlas : register(t3, space2);
-StructuredBuffer<Material> MaterialBuffer : register(t4, space2);
-StructuredBuffer<PointLight> PointLightBuffer : register(t5, space2);
-StructuredBuffer<SpotLight> SpotLightBuffer : register(t6, space2);
-StructuredBuffer<ShadowView> ShadowViews : register(t7, space2);
+Texture2D<float4> normal_map : register(t2, space2);
+Texture2D<float> shadow_map : register(t3, space2);
+Texture2D<float> shadow_atlas : register(t4, space2);
+StructuredBuffer<Material> MaterialBuffer : register(t5, space2);
+StructuredBuffer<PointLight> PointLightBuffer : register(t6, space2);
+StructuredBuffer<SpotLight> SpotLightBuffer : register(t7, space2);
+StructuredBuffer<ShadowView> ShadowViews : register(t8, space2);
 SamplerState diffuse_smp : register(s0, space2);
 SamplerState specular_smp : register(s1, space2);
-SamplerState shadow_smp : register(s2, space2);
-SamplerState shadow_atlas_smp : register(s3, space2);
+SamplerState normal_smp : register(s2, space2);
+SamplerState shadow_smp : register(s3, space2);
+SamplerState shadow_atlas_smp : register(s4, space2);
 
 static const uint TEXTURED = 1u << 0;
+static const uint HAS_NORMAL_MAP = 1u << 1;
 
 float calculate_shadow(float4 frag_pos_light_space, float bias) {
 	float3 proj_coords = frag_pos_light_space.xyz / frag_pos_light_space.w;
@@ -270,25 +274,33 @@ float3 calc_spot_light(SpotLight light, float3 normal, float3 frag_pos, float3 v
 float4 main(Input input) : SV_Target0 {
 	Material material = MaterialBuffer[input.id];
 
+	float3 geometric_normal = normalize(input.normal);
+	float3 normal = geometric_normal;
+
+	if (input.flags & HAS_NORMAL_MAP) {
+		normal = normal_map.Sample(normal_smp, input.uv).rgb;
+		normal = normal * 2.0 - 1.0;
+		normal = normalize(mul(input.TBN, normal));
+	}
+
 	float3 light_dir = normalize(-dir_light_direction.xyz);
-	float bias = max(0.05 * (1.0 - dot(input.normal, light_dir)), 0.005);  
+	float bias = max(0.05 * (1.0 - dot(geometric_normal, light_dir)), 0.005);
 	float shadow = calculate_shadow(input.frag_pos_light_space, bias);
 
-	float3 normal = normalize(input.normal);
 	float3 view_direction = normalize(view_position - input.frag_pos);
 
 	float3 result = calc_dir_light(normal, input.frag_pos, view_direction, input.uv, shadow, material);
 
 	for (uint p = 0; p < point_light_count; ++p) {
 		PointLight light = PointLightBuffer[p];
-		float point_shadow = calc_point_shadow(light, input.frag_pos, normal);
+		float point_shadow = calc_point_shadow(light, input.frag_pos, geometric_normal);
 
 		result += calc_point_light(light, normal, input.frag_pos, view_direction, input.uv, point_shadow, material);
 	}
 
 	for (uint s = 0; s < spot_light_count; ++s) {
 		SpotLight spot = SpotLightBuffer[s];
-		float spot_shadow = calc_spot_shadow(spot, input.frag_pos, normal);
+		float spot_shadow = calc_spot_shadow(spot, input.frag_pos, geometric_normal);
 
 		result += calc_spot_light(spot, normal, input.frag_pos, view_direction, input.uv, spot_shadow, material);
 	}

@@ -5,11 +5,6 @@
 #include <cstdint>
 
 namespace se {
-	struct PhongMaterial {
-		float shininess;
-		float padding[3];
-	};
-
 	struct PhongDirLight {
 		glm::vec4 direction;
 

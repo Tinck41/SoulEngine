@@ -4,7 +4,8 @@ cbuffer UBO : register(b0, space1) {
 
 struct InstanceData {
 	float4x4 model;
-	uint4 padding;
+	float4x4 normal_matrix;
+	uint4 flags_padding;
 };
 
 StructuredBuffer<InstanceData> DataBuffer : register(t0, space0);

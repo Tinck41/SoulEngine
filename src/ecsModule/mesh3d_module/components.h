@@ -7,7 +7,10 @@
 #include "flecs.h"
 
 #include <memory>
+#include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace se {
 	struct Vertex3d {
@@ -15,34 +18,19 @@ namespace se {
 		glm::vec4 color{ 1.f, 1.f, 1.f, 1.f};
 		glm::vec2 uv;
 		glm::vec3 normal;
+		glm::vec4 tangent;
 	};
 
+	// Geometry of a mesh in the global Vertex3d / uint32_t buffers. Surface maps live in PhongMaterial.
 	struct Mesh3d {
-		std::shared_ptr<Texture> diffuse_map;
-		std::shared_ptr<Texture> specular_map;
-
 		Color color;
-
-		Vertex3d* vertices = nullptr;
-		uint32_t* indices = nullptr;
 
 		size_t vertices_offset = 0;
 		size_t indices_offset = 0;
 
 		size_t vertices_num = 0;
 		size_t indices_num = 0;
-
-		size_t vertices_size = 0;
-		size_t indices_size = 0;
 	};
-
-	
-	// static meshed:
-	//  - common buffers(vertex/index/storage)
-	//  - different material
-	//  - mesh meta info?
-	//  dynamic mesh:
-	//  - per mesh buffers
 
 	struct Mesh3dUniform {
 		glm::mat4 model;
@@ -91,10 +79,21 @@ namespace se {
 		OptimizationFlags optimization_flags = OptimizationFlags::All;
 	};
 
+	// .obj model: loaded once per path into a mesh prefab that the entity inherits Mesh3d from.
 	struct ObjAsset {
 		std::string path;
-		std::string diffuse_map_path;
-		std::string specular_map_path;
+	};
+
+	// Procedural quad mesh: a size.x by size.y rectangle in the XY plane facing +Z, centered on the
+	// origin (rotate the entity, e.g. -90 degrees around X, for a floor). uv (0, 0) is the top-left corner.
+	// Geometry is shared by all quads of the same size; the entity gets its own Mesh3d pointing to it.
+	struct QuadMesh3d {
+		glm::vec2 size{ 1.f, 1.f };
+	};
+
+	// Quad geometry already in the global buffers, by size.
+	struct Mesh3dQuadCache {
+		std::vector<std::pair<glm::vec2, Mesh3d>> meshes;
 	};
 
 	struct Mesh3dCachedData {
